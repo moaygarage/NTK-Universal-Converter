@@ -3,21 +3,30 @@ import type {
   AppMode,
   ContainerFormat,
   ConversionJobState,
+  CustomUserPreset,
   DagPipelineNode,
+  DownloadSpec,
   PresetId,
+  WatchFolderRule,
   WorkbenchSettings,
   WorkspaceTab,
 } from './core/types';
 import {
+  applyCustomPresetToJob,
   applyPresetToJob,
+  createCustomPresetFromJob,
   createJobFromProbe,
+  createJobFromUrl,
+  exportCustomPresetsJson,
+  importCustomPresetsJson,
+  parseMediaUrls,
   recommendPresetForMedia,
   updateJobWithProEdit,
 } from './core/presets';
 import { applyValidationFix, wouldCreateDependencyCycle } from './core/validator';
 import { appendJobLog, browserPhase1Adapter } from './core/adapter';
 import { loadPersistedWorkbench, savePersistedWorkbench } from './core/storage';
-import { exportConvertedJob, probeUploadedFile } from './core/probe';
+import { exportConvertedJob, probeUploadedFile, triggerBlobDownload } from './core/probe';
 import { HeaderBar } from './components/HeaderBar';
 import { NoviceWorkspace } from './components/NoviceWorkspace';
 import { ProWorkspace } from './components/ProWorkspace';
@@ -46,6 +55,8 @@ function getInitialWorkbenchState(): {
   settings: WorkbenchSettings;
   jobs: ConversionJobState[];
   selectedJobId: string | null;
+  customPresets: CustomUserPreset[];
+  watchFolderRules: WatchFolderRule[];
 } {
   const restored = loadPersistedWorkbench();
   if (restored) {
@@ -53,12 +64,16 @@ function getInitialWorkbenchState(): {
       settings: { ...DEFAULT_SETTINGS, ...restored.settings },
       jobs: restored.jobs,
       selectedJobId: restored.selectedJobId,
+      customPresets: restored.customPresets ?? [],
+      watchFolderRules: restored.watchFolderRules ?? [],
     };
   }
   return {
     settings: DEFAULT_SETTINGS,
     jobs: [],
     selectedJobId: null,
+    customPresets: [],
+    watchFolderRules: [],
   };
 }
 
@@ -69,7 +84,11 @@ export default function App() {
   const [settings, setSettings] = useState<WorkbenchSettings>(initial.settings);
   const [jobs, setJobs] = useState<ConversionJobState[]>(initial.jobs);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initial.selectedJobId);
-  const [defaultPresetId, setDefaultPresetId] = useState<PresetId>('web-youtube');
+  const [customPresets, setCustomPresets] = useState<CustomUserPreset[]>(initial.customPresets);
+  const [watchFolderRules, setWatchFolderRules] = useState<WatchFolderRule[]>(
+    initial.watchFolderRules
+  );
+  const [defaultPresetId, setDefaultPresetId] = useState<PresetId>('best-universal-video');
 
   // Modals & transient feedback
   const [exportOpen, setExportOpen] = useState(false);
@@ -94,15 +113,17 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [toastMessage]);
 
-  // Persist queue & settings safely to localStorage
+  // Persist queue, settings, custom presets & watch rules safely to localStorage (v2.0.0)
   useEffect(() => {
     savePersistedWorkbench({
-      schemaVersion: '1.0.0',
+      schemaVersion: '2.0.0',
       settings,
       jobs,
       selectedJobId,
+      customPresets,
+      watchFolderRules,
     });
-  }, [settings, jobs, selectedJobId]);
+  }, [settings, jobs, selectedJobId, customPresets, watchFolderRules]);
 
   // Reset scroll to top on view/mode transitions so headings are never clipped under sticky header
   useEffect(() => {
@@ -116,7 +137,7 @@ export default function App() {
     };
   }, [filePreviewUrls]);
 
-  // Multi-stage DAG execution simulation loop powered by ConversionEngineAdapter
+  // Multi-stage DAG execution loop powered by ConversionEngineAdapter
   const activeExecutionCount = useMemo(
     () => jobs.filter((j) => j.status === 'Processing' || j.status === 'Analyzing').length,
     [jobs]
@@ -139,7 +160,6 @@ export default function App() {
             return browserPhase1Adapter.tickJob(job, completedIds);
           }
 
-          // Auto-promote queued Pending jobs if a concurrent slot frees up while batch is active
           if (job.status === 'Pending' && runningNow < settings.maxConcurrentJobs) {
             if (job.dag.dependsOnJobId && !completedIds.has(job.dag.dependsOnJobId)) {
               return job;
@@ -155,8 +175,10 @@ export default function App() {
                 telemetry: {
                   ...job.telemetry,
                   startedAt: Date.now(),
-                  activeStageId: 'stage-ingest',
-                  activeStageLabel: 'Ingest & Probe',
+                  activeStageId:
+                    job.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
+                  activeStageLabel:
+                    job.source.kind === 'url-stream' ? 'Download Stream' : 'Ingest & Probe',
                   logs: appendJobLog(
                     job.telemetry.logs,
                     'info',
@@ -188,7 +210,11 @@ export default function App() {
         const file = files[i];
         const probe = await probeUploadedFile(file);
         const presetId =
-          probe.mediaKind === 'video' ? defaultPresetId : recommendPresetForMedia(probe);
+          probe.mediaKind === 'video'
+            ? defaultPresetId === 'url-media-downloader'
+              ? 'best-universal-video'
+              : defaultPresetId
+            : recommendPresetForMedia(probe);
         const id = `job-${Date.now()}-${i}`;
         const tone: ConversionJobState['thumbnailTone'] =
           probe.mediaKind === 'audio'
@@ -223,7 +249,41 @@ export default function App() {
       setJobs((prev) => [...created, ...prev]);
       setSelectedJobId(created[0].id);
       showNotice(
-        `Ingested ${created.length} ${created.length === 1 ? 'file' : 'files'} with pre-flight inspection`
+        `Ingested ${created.length} local ${created.length === 1 ? 'file' : 'files'} with pre-flight inspection`
+      );
+    },
+    [defaultPresetId, settings.defaultHwAccel, settings.destinationDir, showNotice]
+  );
+
+  // Ingest single, batch, or playlist media URLs into the unified queue
+  const handleAddUrls = useCallback(
+    (rawUrls: string, options: Partial<DownloadSpec>) => {
+      const { entries, invalidLines } = parseMediaUrls(rawUrls);
+      if (entries.length === 0) {
+        showNotice('Enter at least one valid http:// or https:// media URL');
+        return;
+      }
+
+      const presetForUrl: PresetId =
+        defaultPresetId === 'image-batch-convert' ? 'url-media-downloader' : defaultPresetId;
+
+      const created = entries.map((entry, idx) =>
+        createJobFromUrl(
+          `url-${Date.now()}-${idx}`,
+          entry,
+          presetForUrl === 'best-universal-video' ? 'url-media-downloader' : presetForUrl,
+          options,
+          settings.defaultHwAccel,
+          settings.destinationDir
+        )
+      );
+
+      setJobs((prev) => [...created, ...prev]);
+      setSelectedJobId(created[0].id);
+      showNotice(
+        `Queued ${created.length} URL ${created.length === 1 ? 'stream' : 'streams'}${
+          invalidLines.length > 0 ? ` (${invalidLines.length} invalid skipped)` : ''
+        }`
       );
     },
     [defaultPresetId, settings.defaultHwAccel, settings.destinationDir, showNotice]
@@ -249,6 +309,18 @@ export default function App() {
       );
     },
     [jobs, settings.defaultHwAccel, settings.outputNamingPattern]
+  );
+
+  const handleApplyPresetToAll = useCallback(
+    (presetId: PresetId) => {
+      setJobs((prev) =>
+        prev.map((j) =>
+          applyPresetToJob(j, presetId, settings.defaultHwAccel, settings.outputNamingPattern)
+        )
+      );
+      showNotice(`Applied "${presetId}" preset to all queued items`);
+    },
+    [settings.defaultHwAccel, settings.outputNamingPattern, showNotice]
   );
 
   const handleRequestResetPreset = useCallback(
@@ -373,8 +445,9 @@ export default function App() {
               progressPct: 0,
               errorMessage: null,
               startedAt: Date.now(),
-              activeStageId: 'stage-ingest',
-              activeStageLabel: 'Ingest & Probe',
+              activeStageId: j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
+              activeStageLabel:
+                j.source.kind === 'url-stream' ? 'Download Stream' : 'Ingest & Probe',
               logs: appendJobLog(
                 j.telemetry.logs,
                 'info',
@@ -453,8 +526,9 @@ export default function App() {
             progressPct: 0,
             errorMessage: null,
             startedAt: Date.now(),
-            activeStageId: 'stage-ingest',
-            activeStageLabel: 'Ingest & Probe',
+            activeStageId: j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
+            activeStageLabel:
+              j.source.kind === 'url-stream' ? 'Download Stream' : 'Ingest & Probe',
             logs: appendJobLog(j.telemetry.logs, 'info', 'Started job execution.'),
           },
         };
@@ -477,10 +551,12 @@ export default function App() {
                   ewmaFps: 0,
                   etaSeconds: null,
                   processedBytes: 0,
+                  downloadSpeedMbps: null,
                   errorMessage: null,
                   startedAt: Date.now(),
                   completedAt: null,
-                  activeStageId: 'stage-ingest',
+                  activeStageId:
+                    j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
                   activeStageLabel: 'Retrying pre-flight probe',
                   logs: appendJobLog(j.telemetry.logs, 'info', 'Retrying failed/cancelled job.'),
                 },
@@ -579,10 +655,134 @@ export default function App() {
       if (!target) return;
       const res = await exportConvertedJob(target, rawFilesRef.current[jobId]);
       const modeText =
-        res.mode === 'cli-script' ? 'FFmpeg CLI script' : 'browser-native converted output';
+        res.mode === 'cli-script' ? 'executable .ntk.sh pipeline script' : 'browser-native converted output';
       showNotice(`Exported ${res.filename} (${modeText})`);
     },
     [jobs, showNotice]
+  );
+
+  // Bulk queue selection & automation handlers
+  const handleBulkApplyPreset = useCallback(
+    (jobIds: string[], presetId: PresetId) => {
+      const idSet = new Set(jobIds);
+      setJobs((prev) =>
+        prev.map((j) =>
+          idSet.has(j.id)
+            ? applyPresetToJob(j, presetId, settings.defaultHwAccel, settings.outputNamingPattern)
+            : j
+        )
+      );
+      showNotice(`Applied preset "${presetId}" to ${jobIds.length} selected items`);
+    },
+    [settings.defaultHwAccel, settings.outputNamingPattern, showNotice]
+  );
+
+  const handleBulkRemoveJobs = useCallback(
+    (jobIds: string[]) => {
+      const idSet = new Set(jobIds);
+      setJobs((prev) => {
+        const remaining = prev.filter((j) => !idSet.has(j.id));
+        if (selectedJobId && idSet.has(selectedJobId)) {
+          setSelectedJobId(remaining[0]?.id ?? null);
+        }
+        return remaining;
+      });
+      showNotice(`Removed ${jobIds.length} selected items from queue`);
+    },
+    [selectedJobId, showNotice]
+  );
+
+  const handleSaveCustomPreset = useCallback(
+    (name: string, description: string) => {
+      const target = jobs.find((j) => j.id === selectedJobId) ?? jobs[0];
+      if (!target) return;
+      const created = createCustomPresetFromJob(target, name, description);
+      setCustomPresets((prev) => [created, ...prev]);
+      showNotice(`Saved custom preset "${created.name}"`);
+    },
+    [jobs, selectedJobId, showNotice]
+  );
+
+  const handleApplyCustomPreset = useCallback(
+    (presetId: string) => {
+      const preset = customPresets.find((p) => p.id === presetId);
+      const targetId = selectedJobId ?? jobs[0]?.id;
+      if (!preset || !targetId) return;
+      setJobs((prev) =>
+        prev.map((j) =>
+          j.id === targetId
+            ? applyCustomPresetToJob(
+                j,
+                preset,
+                settings.defaultHwAccel,
+                settings.outputNamingPattern
+              )
+            : j
+        )
+      );
+      showNotice(`Applied custom preset "${preset.name}"`);
+    },
+    [customPresets, jobs, selectedJobId, settings.defaultHwAccel, settings.outputNamingPattern, showNotice]
+  );
+
+  const handleDeleteCustomPreset = useCallback(
+    (presetId: string) => {
+      setCustomPresets((prev) => prev.filter((p) => p.id !== presetId));
+      showNotice('Deleted custom preset');
+    },
+    [showNotice]
+  );
+
+  const handleExportCustomPresets = useCallback(() => {
+    const json = exportCustomPresetsJson(customPresets);
+    triggerBlobDownload(
+      new Blob([json], { type: 'application/json;charset=utf-8' }),
+      'ntk_custom_presets_v2.json'
+    );
+    showNotice(`Exported ${customPresets.length} custom presets`);
+  }, [customPresets, showNotice]);
+
+  const handleImportCustomPresets = useCallback(
+    (rawJson: string) => {
+      try {
+        const imported = importCustomPresetsJson(rawJson);
+        if (imported.length === 0) {
+          showNotice('No valid custom presets found in JSON file');
+          return;
+        }
+        setCustomPresets((prev) => [...imported, ...prev]);
+        showNotice(`Imported ${imported.length} custom presets`);
+      } catch {
+        showNotice('Could not parse custom presets JSON');
+      }
+    },
+    [showNotice]
+  );
+
+  const handleAddWatchRule = useCallback(
+    (rule: Omit<WatchFolderRule, 'id'>) => {
+      const created: WatchFolderRule = {
+        ...rule,
+        id: `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      };
+      setWatchFolderRules((prev) => [created, ...prev]);
+      showNotice(`Added watch-folder rule "${created.name}"`);
+    },
+    [showNotice]
+  );
+
+  const handleToggleWatchRule = useCallback((ruleId: string) => {
+    setWatchFolderRules((prev) =>
+      prev.map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r))
+    );
+  }, []);
+
+  const handleDeleteWatchRule = useCallback(
+    (ruleId: string) => {
+      setWatchFolderRules((prev) => prev.filter((r) => r.id !== ruleId));
+      showNotice('Removed watch-folder rule');
+    },
+    [showNotice]
   );
 
   const pendingResetJob = useMemo(
@@ -624,7 +824,10 @@ export default function App() {
             onSelectDefaultPreset={setDefaultPresetId}
             onSelectJob={setSelectedJobId}
             onAddFiles={handleAddFiles}
+            onAddUrls={handleAddUrls}
             onSelectPreset={handleSelectPreset}
+            onApplyPresetToAll={handleApplyPresetToAll}
+            onProEdit={handleProEdit}
             onRequestResetPreset={handleRequestResetPreset}
             onSwitchToPro={() => setMode('pro')}
             onQuickContainerChange={handleQuickContainerChange}
@@ -643,11 +846,15 @@ export default function App() {
           <ProWorkspace
             jobs={jobs}
             selectedJobId={selectedJobId}
+            phase2TargetOs={settings.phase2TargetOs}
+            customPresets={customPresets}
+            watchFolderRules={watchFolderRules}
             onSelectJob={setSelectedJobId}
             onProEdit={handleProEdit}
             onRequestResetPreset={handleRequestResetPreset}
             onApplyValidationFix={handleApplyValidationFix}
             onAddFiles={handleAddFiles}
+            onAddUrls={handleAddUrls}
             onClearQueue={handleClearQueue}
             onStartAll={handleStartAll}
             onPauseAll={handlePauseAll}
@@ -656,6 +863,16 @@ export default function App() {
             onOpenDagView={() => setWorkspaceTab('dag')}
             onDownloadJob={handleDownloadJob}
             onRetryJob={handleRetryJob}
+            onBulkApplyPreset={handleBulkApplyPreset}
+            onBulkRemoveJobs={handleBulkRemoveJobs}
+            onSaveCustomPreset={handleSaveCustomPreset}
+            onApplyCustomPreset={handleApplyCustomPreset}
+            onDeleteCustomPreset={handleDeleteCustomPreset}
+            onExportCustomPresets={handleExportCustomPresets}
+            onImportCustomPresets={handleImportCustomPresets}
+            onAddWatchRule={handleAddWatchRule}
+            onToggleWatchRule={handleToggleWatchRule}
+            onDeleteWatchRule={handleDeleteWatchRule}
           />
         )}
       </main>
@@ -682,7 +899,7 @@ export default function App() {
             onClick={() => setExportOpen(true)}
             className="hover:text-[#e6edf5] transition-colors cursor-pointer"
           >
-            AST &amp; Rust Spec (v1.0.0)
+            AST &amp; Rust Spec (v2.0.0)
           </button>
         </div>
       </footer>
@@ -704,6 +921,8 @@ export default function App() {
         jobs={jobs}
         selectedJobId={selectedJobId}
         settings={settings}
+        customPresets={customPresets}
+        watchFolderRules={watchFolderRules}
         onClose={() => setExportOpen(false)}
       />
 
@@ -719,7 +938,7 @@ export default function App() {
         title="Reset Custom Pro Settings?"
         description={
           pendingResetJob
-            ? `Resetting "${pendingResetJob.filename}" to the "${pendingReset?.targetPresetId}" preset will discard custom overrides on ${pendingResetJob.customizedBranches.join(', ')}. Queue order and media probe metadata will remain intact.`
+            ? `Resetting "${pendingResetJob.filename}" to the "${pendingReset?.targetPresetId}" preset will discard custom overrides on ${pendingResetJob.customizedBranches.join(', ')}. Queue order and source media will remain intact.`
             : 'This will replace your custom Pro encoding overrides with the selected preset defaults.'
         }
         confirmLabel="Reset to Preset"

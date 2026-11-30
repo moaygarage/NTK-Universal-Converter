@@ -1,49 +1,233 @@
-import type { ConversionJobState, WorkbenchSettings } from './types';
+import type {
+  AstBranch,
+  ConversionJobState,
+  CustomUserPreset,
+  PresetId,
+  WatchFolderRule,
+  WorkbenchSettings,
+} from './types';
+import {
+  defaultCompressorSpec,
+  defaultEditSpec,
+  defaultImageBatchSpec,
+  defaultSmartToolSpec,
+  defaultWatermarkSpec,
+  stripExtension,
+} from './presets';
 
-export const STORAGE_KEY = 'ntk_universal_converter_v1';
+export const STORAGE_KEY = 'ntk_universal_converter_v2';
+export const LEGACY_STORAGE_KEY_V1 = 'ntk_universal_converter_v1';
 
 export interface PersistedWorkbenchState {
-  schemaVersion: '1.0.0';
+  schemaVersion: '2.0.0';
   settings: WorkbenchSettings;
   jobs: ConversionJobState[];
   selectedJobId: string | null;
+  customPresets: CustomUserPreset[];
+  watchFolderRules: WatchFolderRule[];
+}
+
+const V1_TO_V2_PRESET_MAP: Record<string, PresetId> = {
+  'web-youtube': 'best-universal-video',
+  'whatsapp-phone': 'fast-social-mobile',
+  'smaller-size': 'smart-size-compressor',
+  'high-quality-archive': 'lossless-archival-master',
+  'audio-only': 'audio-extractor-voice',
+  'image-doc': 'image-batch-convert',
+  'best-universal-video': 'best-universal-video',
+  'smart-size-compressor': 'smart-size-compressor',
+  'fast-social-mobile': 'fast-social-mobile',
+  'lossless-archival-master': 'lossless-archival-master',
+  'audio-extractor-voice': 'audio-extractor-voice',
+  'gif-quick-clip': 'gif-quick-clip',
+  'image-batch-convert': 'image-batch-convert',
+  'url-media-downloader': 'url-media-downloader',
+};
+
+/**
+ * Migrates a schemaVersion "1.0.0" (or partial v2.0.0) job record cleanly to v2.0.0
+ * while preserving `basePresetId`, `presetStatus`, and `customizedBranches`.
+ */
+export function migrateJobToV2(rawJob: unknown): ConversionJobState | null {
+  if (!rawJob || typeof rawJob !== 'object') return null;
+  const j = rawJob as Record<string, unknown>;
+  if (typeof j.id !== 'string' || j.id.startsWith('job-sample-')) return null;
+  if (typeof j.filename !== 'string' || !j.probe || !j.video || !j.audio || !j.dag) {
+    return null;
+  }
+
+  const rawSchema = String(j.schemaVersion ?? '');
+  if (rawSchema !== '1.0.0' && rawSchema !== '2.0.0') return null;
+
+  const mappedPreset: PresetId =
+    V1_TO_V2_PRESET_MAP[String(j.basePresetId ?? '')] ?? 'best-universal-video';
+  const presetStatus = j.presetStatus === 'custom-pro' ? 'custom-pro' : 'preset';
+  const customizedBranches = Array.isArray(j.customizedBranches)
+    ? (j.customizedBranches.filter((b): b is AstBranch => typeof b === 'string') as AstBranch[])
+    : [];
+
+  const audioObj = j.audio as ConversionJobState['audio'] & {
+    enhance?: Partial<ConversionJobState['audio']['enhance']>;
+  };
+  const subtitlesObj = (j.subtitles ?? {}) as Partial<ConversionJobState['subtitles']>;
+  const compObj = (j.compressor ?? {}) as Partial<ConversionJobState['compressor']>;
+  const editObj = (j.edit ?? {}) as Partial<ConversionJobState['edit']>;
+  const wmObj = (j.watermark ?? {}) as Partial<ConversionJobState['watermark']>;
+  const imgObj = (j.imageDoc ?? {}) as Partial<ConversionJobState['imageDoc']>;
+  const smartObj = (j.smartTools ?? {}) as Partial<ConversionJobState['smartTools']>;
+  const telObj = (j.telemetry ?? {}) as Partial<ConversionJobState['telemetry']>;
+  const probeObj = j.probe as ConversionJobState['probe'];
+
+  const sourceObj = (j.source as ConversionJobState['source'] | undefined) ?? {
+    kind: 'local-file',
+    url: null,
+    platformHint: null,
+    isPlaylist: false,
+    playlistIndex: null,
+    playlistTitle: null,
+    title: stripExtension(j.filename),
+    uploader: null,
+    availableQualities: [],
+    availableSubtitleLangs: Array.isArray(probeObj.subtitleTracks)
+      ? probeObj.subtitleTracks.map((t) => t.language)
+      : [],
+    download: null,
+  };
+
+  const defaultEdit = defaultEditSpec();
+  const defaultSmart = defaultSmartToolSpec();
+  const status = (j.status as ConversionJobState['status']) ?? 'Pending';
+  const wasActive = status === 'Processing' || status === 'Analyzing';
+
+  return {
+    schemaVersion: '2.0.0',
+    id: j.id,
+    filename: j.filename,
+    sourcePath: typeof j.sourcePath === 'string' ? j.sourcePath : `/media/ingest/${j.filename}`,
+    outputFilename:
+      typeof j.outputFilename === 'string'
+        ? j.outputFilename
+        : `${stripExtension(j.filename)}_converted.${String(j.container ?? 'mp4')}`,
+    destinationDir: typeof j.destinationDir === 'string' ? j.destinationDir : '~/NTK_Exports',
+    thumbnailTone:
+      (j.thumbnailTone as ConversionJobState['thumbnailTone']) ?? 'mountain',
+    source: sourceObj,
+    probe: probeObj,
+    basePresetId: mappedPreset,
+    presetStatus,
+    customizedBranches,
+    container: (j.container as ConversionJobState['container']) ?? 'mp4',
+    video: j.video as ConversionJobState['video'],
+    compressor: {
+      ...defaultCompressorSpec(),
+      ...compObj,
+      vfr: Boolean(compObj.vfr),
+    },
+    edit: {
+      ...defaultEdit,
+      ...editObj,
+      cropBox: editObj.cropBox ?? null,
+      playbackSpeed: typeof editObj.playbackSpeed === 'number' ? editObj.playbackSpeed : 1,
+      metadata: {
+        ...defaultEdit.metadata,
+        ...(editObj.metadata ?? {}),
+      },
+      losslessCutJoin: {
+        ...defaultEdit.losslessCutJoin,
+        ...(editObj.losslessCutJoin ?? {}),
+        segments: Array.isArray(editObj.losslessCutJoin?.segments)
+          ? editObj.losslessCutJoin.segments
+          : [],
+        mergeInputPaths: Array.isArray(editObj.losslessCutJoin?.mergeInputPaths)
+          ? editObj.losslessCutJoin.mergeInputPaths
+          : [],
+      },
+    },
+    watermark: {
+      ...defaultWatermarkSpec(),
+      ...wmObj,
+    },
+    audio: {
+      ...audioObj,
+      enhance: {
+        noiseReduction: Boolean(audioObj.enhance?.noiseReduction),
+        noiseFloorDb: audioObj.enhance?.noiseFloorDb ?? -25,
+        vocalClarity: Boolean(audioObj.enhance?.vocalClarity),
+        vocalIsolation: Boolean(audioObj.enhance?.vocalIsolation),
+        deEsser: Boolean(audioObj.enhance?.deEsser),
+        coverImagePath: audioObj.enhance?.coverImagePath ?? '',
+      },
+    },
+    subtitles: {
+      mode: subtitlesObj.mode ?? 'none',
+      outputFormat: subtitlesObj.outputFormat ?? 'srt',
+      sourceFile: subtitlesObj.sourceFile ?? '',
+      trackIndex: subtitlesObj.trackIndex ?? 0,
+      language: subtitlesObj.language ?? 'eng',
+      externalTracks: Array.isArray(subtitlesObj.externalTracks) ? subtitlesObj.externalTracks : [],
+    },
+    imageDoc: {
+      ...defaultImageBatchSpec(),
+      ...imgObj,
+    },
+    smartTools: {
+      ...defaultSmart,
+      ...smartObj,
+      autoTranscribe: {
+        ...defaultSmart.autoTranscribe,
+        ...(smartObj.autoTranscribe ?? {}),
+      },
+      ttsVoice: {
+        ...defaultSmart.ttsVoice,
+        ...(smartObj.ttsVoice ?? {}),
+      },
+      captureProfile: {
+        ...defaultSmart.captureProfile,
+        ...(smartObj.captureProfile ?? {}),
+      },
+    },
+    dag: j.dag as ConversionJobState['dag'],
+    status: wasActive ? 'Paused' : status,
+    telemetry: {
+      progressPct: telObj.progressPct ?? 0,
+      activeStageId: telObj.activeStageId ?? null,
+      activeStageLabel: wasActive
+        ? 'Paused (restored from session)'
+        : telObj.activeStageLabel ?? 'Queued for pipeline',
+      ewmaSpeedX: telObj.ewmaSpeedX ?? 0,
+      ewmaFps: telObj.ewmaFps ?? 0,
+      etaSeconds: telObj.etaSeconds ?? null,
+      processedBytes: telObj.processedBytes ?? 0,
+      downloadSpeedMbps: telObj.downloadSpeedMbps ?? null,
+      startedAt: telObj.startedAt ?? null,
+      completedAt: telObj.completedAt ?? null,
+      errorMessage: telObj.errorMessage ?? null,
+      logs: Array.isArray(telObj.logs) ? telObj.logs : [],
+    },
+    hasBrowserFile: false,
+  };
 }
 
 /**
- * Normalizes restored jobs after page reload:
- * - Browser File references do not survive page reloads (`hasBrowserFile = false`).
- * - Any job mid-flight (`Processing` or `Analyzing`) is safely restored as `Paused`.
+ * Normalizes and migrates restored jobs (supports both v1.0.0 and v2.0.0).
  */
-export function normalizeRestoredJobs(jobs: ConversionJobState[]): ConversionJobState[] {
-  return jobs
-    .filter(
-      (j) =>
-        j &&
-        j.schemaVersion === '1.0.0' &&
-        typeof j.id === 'string' &&
-        !j.id.startsWith('job-sample-')
-    )
-    .map((j) => {
-      const wasActive = j.status === 'Processing' || j.status === 'Analyzing';
-      return {
-        ...j,
-        hasBrowserFile: false,
-        status: wasActive ? 'Paused' : j.status,
-        telemetry: {
-          ...j.telemetry,
-          logs: Array.isArray(j.telemetry?.logs) ? j.telemetry.logs : [],
-          activeStageLabel: wasActive ? 'Paused (restored from session)' : j.telemetry.activeStageLabel,
-        },
-      };
-    });
+export function normalizeRestoredJobs(jobs: unknown[]): ConversionJobState[] {
+  const migrated: ConversionJobState[] = [];
+  for (const item of jobs) {
+    const job = migrateJobToV2(item);
+    if (job) migrated.push(job);
+  }
+  return migrated;
 }
 
 export function serializeWorkbenchState(state: PersistedWorkbenchState): string {
   const sanitized: PersistedWorkbenchState = {
-    schemaVersion: '1.0.0',
+    schemaVersion: '2.0.0',
     settings: state.settings,
     jobs: state.jobs.map((j) => ({ ...j, hasBrowserFile: false })),
     selectedJobId: state.selectedJobId,
+    customPresets: state.customPresets ?? [],
+    watchFolderRules: state.watchFolderRules ?? [],
   };
   return JSON.stringify(sanitized);
 }
@@ -51,19 +235,31 @@ export function serializeWorkbenchState(state: PersistedWorkbenchState): string 
 export function deserializeWorkbenchState(raw: string | null): PersistedWorkbenchState | null {
   if (!raw) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<PersistedWorkbenchState>;
-    if (parsed.schemaVersion !== '1.0.0' || !Array.isArray(parsed.jobs) || !parsed.settings) {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const ver = parsed.schemaVersion;
+    if ((ver !== '2.0.0' && ver !== '1.0.0') || !Array.isArray(parsed.jobs) || !parsed.settings) {
       return null;
     }
     const jobs = normalizeRestoredJobs(parsed.jobs);
+    const selected =
+      typeof parsed.selectedJobId === 'string' && jobs.some((j) => j.id === parsed.selectedJobId)
+        ? parsed.selectedJobId
+        : jobs[0]?.id ?? null;
+
+    const customPresets = Array.isArray(parsed.customPresets)
+      ? (parsed.customPresets as CustomUserPreset[])
+      : [];
+    const watchFolderRules = Array.isArray(parsed.watchFolderRules)
+      ? (parsed.watchFolderRules as WatchFolderRule[])
+      : [];
+
     return {
-      schemaVersion: '1.0.0',
-      settings: parsed.settings,
+      schemaVersion: '2.0.0',
+      settings: parsed.settings as WorkbenchSettings,
       jobs,
-      selectedJobId:
-        parsed.selectedJobId && jobs.some((j) => j.id === parsed.selectedJobId)
-          ? parsed.selectedJobId
-          : jobs[0]?.id ?? null,
+      selectedJobId: selected,
+      customPresets,
+      watchFolderRules,
     };
   } catch {
     return null;
@@ -73,7 +269,17 @@ export function deserializeWorkbenchState(raw: string | null): PersistedWorkbenc
 export function loadPersistedWorkbench(): PersistedWorkbenchState | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
-    return deserializeWorkbenchState(window.localStorage.getItem(STORAGE_KEY));
+    const v2Raw = window.localStorage.getItem(STORAGE_KEY);
+    if (v2Raw) return deserializeWorkbenchState(v2Raw);
+    const v1Raw = window.localStorage.getItem(LEGACY_STORAGE_KEY_V1);
+    if (v1Raw) {
+      const migrated = deserializeWorkbenchState(v1Raw);
+      if (migrated) {
+        savePersistedWorkbench(migrated);
+      }
+      return migrated;
+    }
+    return null;
   } catch {
     return null;
   }

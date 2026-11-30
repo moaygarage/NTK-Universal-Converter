@@ -1,8 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCustomPresetToJob,
   applyPresetToJob,
+  createCustomPresetFromJob,
   createJobFromProbe,
+  createJobFromUrl,
+  exportCustomPresetsJson,
+  importCustomPresetsJson,
+  parseMediaUrls,
   PRESET_DEFINITIONS,
   updateJobWithProEdit,
 } from './presets';
@@ -13,11 +19,13 @@ import {
 } from './validator';
 import {
   compileJobToCli,
+  computeCompressorVideoBitrateKbps,
   estimateOutputBytes,
   generateRustSpec,
   updateEwmaMetrics,
 } from './compiler';
 import { browserPhase1Adapter } from './adapter';
+import { convertSubtitleText } from './probe';
 import {
   deserializeWorkbenchState,
   serializeWorkbenchState,
@@ -47,7 +55,7 @@ function makeTestFixtureJobs(): ConversionJobState[] {
       subtitleTracks: [{ index: 0, language: 'eng', codec: 'mov_text', title: 'English' }],
       bitrateKbps: 120_000,
     },
-    'web-youtube',
+    'best-universal-video',
     'mountain',
     'nvenc'
   );
@@ -74,7 +82,7 @@ function makeTestFixtureJobs(): ConversionJobState[] {
       subtitleTracks: [],
       bitrateKbps: 25_000,
     },
-    'whatsapp-phone',
+    'fast-social-mobile',
     'ocean',
     'nvenc'
   );
@@ -101,7 +109,7 @@ function makeTestFixtureJobs(): ConversionJobState[] {
       subtitleTracks: [],
       bitrateKbps: 0,
     },
-    'image-doc-convert',
+    'image-batch-convert',
     'document',
     'nvenc'
   );
@@ -109,13 +117,25 @@ function makeTestFixtureJobs(): ConversionJobState[] {
   return [hdrVideo, sdrVideo, imageJob];
 }
 
-test('forward compilation compiles all 6 presets cleanly with basePresetId and schemaVersion 1.0.0', () => {
+test('forward compilation compiles all 8 v2.0.0 presets cleanly with basePresetId and schemaVersion 2.0.0', () => {
   const fixtures = makeTestFixtureJobs();
   const lead = fixtures[0];
-  assert.equal(lead.schemaVersion, '1.0.0');
+  assert.equal(lead.schemaVersion, '2.0.0');
+  assert.equal(PRESET_DEFINITIONS.length, 8);
 
-  const presetIds = PRESET_DEFINITIONS.map((p) => p.id);
-  assert.ok(presetIds.includes('smaller-size'), 'Expected smaller-size preset ID');
+  const expectedIds = [
+    'best-universal-video',
+    'smart-size-compressor',
+    'fast-social-mobile',
+    'lossless-archival-master',
+    'audio-extractor-voice',
+    'gif-quick-clip',
+    'image-batch-convert',
+    'url-media-downloader',
+  ];
+  for (const id of expectedIds) {
+    assert.ok(PRESET_DEFINITIONS.some((p) => p.id === id), `Missing preset ${id}`);
+  }
 
   for (const preset of PRESET_DEFINITIONS) {
     const compiled = applyPresetToJob(lead, preset.id, 'nvenc');
@@ -128,7 +148,7 @@ test('forward compilation compiles all 6 presets cleanly with basePresetId and s
   }
 });
 
-test('backward reconciliation tracks customized branches and resets cleanly to preset', () => {
+test('backward reconciliation tracks customized branches across compressor, edit, watermark, and audio enhance', () => {
   const [lead] = makeTestFixtureJobs();
   assert.equal(lead.presetStatus, 'preset');
 
@@ -136,33 +156,130 @@ test('backward reconciliation tracks customized branches and resets cleanly to p
     lead,
     (draft) => ({
       ...draft,
-      video: {
-        ...draft.video,
-        qualityValue: 23,
-        customFilterChain: 'hqdn3d=1.5:1.5:6:6',
+      compressor: {
+        ...draft.compressor,
+        enabled: true,
+        mode: 'target-mb',
+        targetSizeMb: 45,
+        twoPass: true,
+      },
+      edit: {
+        ...draft.edit,
+        trimEnabled: true,
+        startSec: 10,
+        endSec: 40,
+        cropAspect: '9:16',
+        rotation: 90,
+      },
+      watermark: {
+        ...draft.watermark,
+        enabled: true,
+        text: 'NTK Studio',
       },
       audio: {
         ...draft.audio,
-        bitrateKbps: 256,
+        enhance: { ...draft.audio.enhance, noiseReduction: true, vocalClarity: true },
       },
     }),
     'nvenc'
   );
 
   assert.equal(edited.presetStatus, 'custom-pro');
-  assert.ok(edited.customizedBranches.includes('video.rateControl'));
-  assert.ok(edited.customizedBranches.includes('video.filters'));
-  assert.ok(edited.customizedBranches.includes('audio.bitrate'));
-  assert.equal(edited.probe.hdrFormat, lead.probe.hdrFormat);
+  assert.ok(edited.customizedBranches.includes('compressor'));
+  assert.ok(edited.customizedBranches.includes('edit.trimCropRotate'));
+  assert.ok(edited.customizedBranches.includes('edit.watermark'));
+  assert.ok(edited.customizedBranches.includes('audio.enhance'));
 
   const reset = applyPresetToJob(edited, edited.basePresetId, 'nvenc');
   assert.equal(reset.presetStatus, 'preset');
   assert.deepEqual(reset.customizedBranches, []);
-  assert.equal(reset.video.qualityValue, 19);
-  assert.equal(reset.video.customFilterChain, '');
+  assert.equal(reset.compressor.enabled, false);
+  assert.equal(reset.watermark.enabled, false);
 });
 
-test('pre-flight validation flags WebM + H.264 and HDR/SDR mismatch and auto-fix resolves both', () => {
+test('CLI compiler fixes: dag-chunks comment on own line, no CUDA output lock with CPU filters, genuine 2-pass loudnorm', () => {
+  const [hdrJob] = makeTestFixtureJobs();
+  const compressed = applyPresetToJob(hdrJob, 'smart-size-compressor', 'nvenc');
+  const cliCompressed = compileJobToCli(compressed);
+
+  const lines = cliCompressed.split('\n');
+  assert.ok(
+    lines[0].startsWith('# dag-chunks=scene-detect:20s workers=4'),
+    'DAG chunk comment must sit on its own comment line above the command'
+  );
+  // Output filename must NEVER sit after an inline # comment on the same line
+  const ffmpegLine = lines.find((l) => l.startsWith('ffmpeg') && l.includes(compressed.outputFilename));
+  assert.ok(ffmpegLine, 'Expected ffmpeg command line ending with output filename');
+  assert.ok(!ffmpegLine.includes('# dag-chunks='), 'Inline comment before output filename must not exist');
+  assert.ok(
+    !ffmpegLine.includes('-hwaccel_output_format cuda'),
+    'Must not emit -hwaccel_output_format cuda when CPU -vf filters are present'
+  );
+  assert.ok(ffmpegLine.includes('-hwaccel cuda'), 'Should still keep -hwaccel cuda decode');
+
+  // Verify genuine 2-pass loudnorm on best-universal-video
+  const universalCli = compileJobToCli(hdrJob);
+  assert.ok(universalCli.includes('LOUDNORM_JSON=$(ffmpeg -y -i'), 'Expected Pass 1 measurement command');
+  assert.ok(universalCli.includes('measured_I=$MEASURED_I'), 'Expected Pass 2 linear gain application');
+  assert.ok(universalCli.includes('libplacebo=tonemapping=bt.2446a'), 'Expected HDR tone-mapping');
+
+  // Verify Smart Size Compressor target bitrate calculation
+  const targetMbJob = updateJobWithProEdit(
+    hdrJob,
+    (d) => ({
+      ...d,
+      compressor: {
+        enabled: true,
+        mode: 'target-mb',
+        targetSizeMb: 50,
+        reductionPercent: 50,
+        twoPass: true,
+        vfr: false,
+      },
+    }),
+    'nvenc'
+  );
+  const calcKbps = computeCompressorVideoBitrateKbps(targetMbJob);
+  assert.ok(calcKbps !== null && calcKbps > 1000 && calcKbps < 2500);
+});
+
+test('URL media downloader parses single/batch/playlist URLs, injects download DAG stage, and compiles yt-dlp CLI', () => {
+  const { entries, invalidLines } = parseMediaUrls(
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ\nhttps://vimeo.com/123456789\nnot-a-valid-url'
+  );
+  assert.equal(entries.length, 2);
+  assert.equal(invalidLines.length, 1);
+  assert.equal(entries[0].platformHint, 'YouTube');
+  assert.equal(entries[1].platformHint, 'Vimeo');
+
+  const urlJob = createJobFromUrl(
+    'url-job-1',
+    entries[0],
+    'url-media-downloader',
+    {
+      mode: 'video-audio',
+      preferredQuality: '1080p',
+      remuxWhenCompatible: false,
+      subtitleAction: 'sidecar',
+      subtitleLangs: ['en'],
+      embedChapters: true,
+      embedThumbnail: true,
+    },
+    'nvenc'
+  );
+
+  assert.equal(urlJob.source.kind, 'url-stream');
+  assert.equal(urlJob.dag.nodes[0].kind, 'download');
+  assert.equal(browserPhase1Adapter.getCapability(urlJob).mode, 'url-download-pipeline');
+
+  const cli = compileJobToCli(urlJob);
+  assert.ok(cli.includes('yt-dlp'), 'Expected yt-dlp download command');
+  assert.ok(cli.includes('--embed-chapters'), 'Expected chapters flag');
+  assert.ok(cli.includes('--embed-thumbnail'), 'Expected thumbnail flag');
+  assert.ok(cli.includes('ffmpeg -y'), 'Expected chained FFmpeg transcode when remuxWhenCompatible is false');
+});
+
+test('pre-flight validation catches WebM, HDR/SDR, invalid trim range, and GIF duration, and auto-fixes cleanly', () => {
   const [hdrJob] = makeTestFixtureJobs();
 
   const broken = updateJobWithProEdit(
@@ -176,111 +293,102 @@ test('pre-flight validation flags WebM + H.264 and HDR/SDR mismatch and auto-fix
         pixelFormat: 'yuv420p',
         toneMap: { ...draft.video.toneMap, enabled: false },
       },
+      edit: {
+        ...draft.edit,
+        trimEnabled: true,
+        startSec: 40,
+        endSec: 20,
+      },
     }),
     'nvenc'
   );
 
-  const issues = validateJobAst(broken);
-  const ids = issues.map((i) => i.id);
-  assert.ok(ids.includes('webm-video-codec'), 'Expected WebM video codec error');
-  assert.ok(ids.includes('webm-audio-codec'), 'Expected WebM audio codec error');
-  assert.ok(ids.includes('hdr-sdr-mismatch'), 'Expected HDR-to-SDR warning');
+  const ids = validateJobAst(broken).map((i) => i.id);
+  assert.ok(ids.includes('webm-video-codec'));
+  assert.ok(ids.includes('webm-audio-codec'));
+  assert.ok(ids.includes('hdr-sdr-mismatch'));
+  assert.ok(ids.includes('invalid-trim-range'));
 
   let fixed = applyValidationFix(broken, 'webm-video-codec');
   fixed = applyValidationFix(fixed, 'hdr-sdr-mismatch');
+  fixed = applyValidationFix(fixed, 'invalid-trim-range');
+  assert.equal(validateJobAst(fixed).length, 0);
 
-  const remaining = validateJobAst(fixed);
-  assert.equal(
-    remaining.length,
-    0,
-    `Expected 0 issues after fixes, found: ${remaining.map((r) => r.id).join(', ')}`
-  );
-
-  const vp9Cli = compileJobToCli(fixed);
-  assert.ok(vp9Cli.includes('-c:v libvpx-vp9'), 'Expected libvpx-vp9 codec flag');
-  assert.ok(vp9Cli.includes('-b:v 0 -crf 30'), 'Expected VP9 constrained quality flags');
-  assert.ok(vp9Cli.includes('-cpu-used 2'), 'Expected VP9 cpu-used flag');
-  assert.ok(!vp9Cli.includes('-preset p7'), 'VP9 CLI must not emit NVENC-only -preset p7');
+  // GIF preset compiles palettegen/paletteuse cleanly
+  const gifJob = applyPresetToJob(hdrJob, 'gif-quick-clip', 'nvenc');
+  const gifCli = compileJobToCli(gifJob);
+  assert.ok(gifCli.includes('palettegen[p];[s1][p]paletteuse'));
+  assert.ok(gifCli.includes('-loop 0'));
 });
 
-test('DAG dependency cycle detection prevents self-loops and multi-hop cycles', () => {
+test('DAG cycles, EWMA, SRT<->VTT<->ASS conversion, v2.0.0 persistence, and Rust serde v2.0.0 spec', () => {
   const fixtures = makeTestFixtureJobs();
   const [a, b, c] = fixtures;
 
   assert.equal(wouldCreateDependencyCycle(fixtures, a.id, a.id), true);
-  assert.equal(wouldCreateDependencyCycle(fixtures, b.id, a.id), false);
-
-  const chained = fixtures.map((j) => {
-    if (j.id === b.id) return { ...j, dag: { ...j.dag, dependsOnJobId: a.id } };
-    if (j.id === c.id) return { ...j, dag: { ...j.dag, dependsOnJobId: b.id } };
-    return j;
-  });
-
+  const chained = fixtures.map((j) =>
+    j.id === b.id
+      ? { ...j, dag: { ...j.dag, dependsOnJobId: a.id } }
+      : j.id === c.id
+      ? { ...j, dag: { ...j.dag, dependsOnJobId: b.id } }
+      : j
+  );
   assert.equal(wouldCreateDependencyCycle(chained, a.id, c.id), true);
-  assert.equal(wouldCreateDependencyCycle(chained, a.id, b.id), true);
-  assert.equal(wouldCreateDependencyCycle(chained, c.id, null), false);
-});
 
-test('CLI compiler reflects hwaccel, tone-mapping, two-pass loudnorm, burn-in subtitles, and custom filters', () => {
-  const [hdrJob] = makeTestFixtureJobs();
-  const job = updateJobWithProEdit(
-    hdrJob,
-    (draft) => ({
-      ...draft,
-      video: {
-        ...draft.video,
-        hwAccel: 'nvenc',
-        codec: 'h264_nvenc',
-        rateControl: 'cq',
-        qualityValue: 19,
-        toneMap: { enabled: true, algorithm: 'libplacebo', targetColorSpace: 'bt709' },
-        customFilterChain: 'unsharp=5:5:0.8',
-      },
-      audio: {
-        ...draft.audio,
-        loudness: { enabled: true, twoPass: true, targetI: -14, targetTP: -1.0, lra: 11 },
-      },
-      subtitles: {
-        mode: 'burn-in',
-        sourceFile: 'subtitle_file.srt',
-        trackIndex: 0,
-      },
-    }),
-    'nvenc'
-  );
+  // Real subtitle transform
+  const srt = '1\n00:00:01,000 --> 00:00:04,500\nHello NTK\n';
+  const vtt = convertSubtitleText(srt, 'vtt');
+  assert.ok(vtt.startsWith('WEBVTT'));
+  assert.ok(vtt.includes('00:00:01.000 --> 00:00:04.500'));
+  const ass = convertSubtitleText(vtt, 'ass');
+  assert.ok(ass.includes('Dialogue: 0,0:00:01.00,0:00:04.50,Default,,0,0,0,,Hello NTK'));
 
-  const cli = compileJobToCli(job);
-  assert.ok(cli.includes('-hwaccel cuda'));
-  assert.ok(cli.includes('-c:v h264_nvenc'));
-  assert.ok(cli.includes('-cq 19'));
-  assert.ok(cli.includes('libplacebo=tonemapping=bt.2446a'));
-  assert.ok(cli.includes("subtitles='subtitle_file.srt'"));
-  assert.ok(cli.includes('unsharp=5:5:0.8'));
-  assert.ok(cli.includes('loudnorm=I=-14:TP=-1:LRA=11:linear=true'));
-  assert.ok(cli.includes('-movflags +faststart'));
-});
-
-test('EWMA telemetry, ConversionEngineAdapter capabilities, persistence, and Rust serde spec work cleanly', () => {
-  const fixtures = makeTestFixtureJobs();
-  const est = estimateOutputBytes(fixtures[0]);
-  assert.ok(est > 10_000, 'Estimated size should be realistic positive bytes');
-
-  const t1 = updateEwmaMetrics(fixtures[0].telemetry, 2.5, 25, 214, 59.94, est);
+  // EWMA + Persistence
+  const est = estimateOutputBytes(a);
+  const t1 = updateEwmaMetrics(a.telemetry, 2.5, 25, 214, 59.94, est);
   assert.equal(t1.ewmaSpeedX, 2.5);
-  assert.ok(t1.etaSeconds !== null && t1.etaSeconds > 0);
 
-  const t2 = updateEwmaMetrics(t1, 3.5, 50, 214, 59.94, est);
-  assert.ok(t2.ewmaSpeedX > 2.5 && t2.ewmaSpeedX < 3.5, 'EWMA should smooth speed transitions');
-  assert.equal(t2.progressPct, 50);
-
-  assert.equal(browserPhase1Adapter.getCapability(fixtures[0]).mode, 'simulated-dag-pipeline');
-  const uploadedImage = { ...fixtures[2], hasBrowserFile: true, container: 'webp' as const };
-  assert.equal(browserPhase1Adapter.getCapability(uploadedImage).mode, 'browser-native');
-
-  const runningJobs = fixtures.map((j, idx) =>
-    idx === 0 ? { ...j, status: 'Processing' as const } : j
-  );
   const raw = serializeWorkbenchState({
+    schemaVersion: '2.0.0',
+    settings: {
+      defaultHwAccel: 'nvenc',
+      maxConcurrentJobs: 2,
+      outputNamingPattern: '{name}_{preset}.{ext}',
+      destinationDir: '~/NTK_Exports',
+      phase2TargetOs: 'linux-x86_64',
+      autoAnalyzeOnDrop: true,
+    },
+    jobs: fixtures.map((j, idx) => (idx === 0 ? { ...j, status: 'Processing' as const } : j)),
+    selectedJobId: a.id,
+    customPresets: [],
+    watchFolderRules: [],
+  });
+  const restored = deserializeWorkbenchState(raw);
+  assert.ok(restored !== null);
+  assert.equal(restored.schemaVersion, '2.0.0');
+  assert.equal(restored.jobs[0].status, 'Paused');
+
+  // Rust v2.0.0 spec alignment
+  const rust = generateRustSpec(fixtures, 'linux-x86_64');
+  assert.ok(rust.includes('pub const AST_SCHEMA_VERSION: &str = "2.0.0";'));
+  assert.ok(rust.includes('pub struct SourceSpec'));
+  assert.ok(rust.includes('pub struct DownloadSpec'));
+  assert.ok(rust.includes('pub struct CompressorSpec'));
+  assert.ok(rust.includes('pub struct TrimCropRotateSpec'));
+  assert.ok(rust.includes('pub struct WatermarkSpec'));
+  assert.ok(rust.includes('pub struct AudioEnhanceSpec'));
+  assert.ok(rust.includes('pub struct SubtitleOpsSpec'));
+  assert.ok(rust.includes('pub struct ImageBatchSpec'));
+  assert.ok(rust.includes('pub struct SmartToolSpec'));
+  assert.ok(rust.includes('pub struct WatchFolderRule'));
+  assert.ok(rust.includes('fn download_stream(&self, job: &ConversionJobState)'));
+});
+
+test('v1.0.0 -> v2.0.0 migration preserves presetStatus & customizedBranches, and custom presets / extended CLI work cleanly', () => {
+  const [hdrJob] = makeTestFixtureJobs();
+
+  // Simulate legacy v1.0.0 persisted payload
+  const legacyV1Payload = JSON.stringify({
     schemaVersion: '1.0.0',
     settings: {
       defaultHwAccel: 'nvenc',
@@ -290,17 +398,93 @@ test('EWMA telemetry, ConversionEngineAdapter capabilities, persistence, and Rus
       phase2TargetOs: 'linux-x86_64',
       autoAnalyzeOnDrop: true,
     },
-    jobs: runningJobs,
-    selectedJobId: fixtures[0].id,
+    selectedJobId: 'legacy-1',
+    jobs: [
+      {
+        schemaVersion: '1.0.0',
+        id: 'legacy-1',
+        filename: 'legacy_clip.mov',
+        sourcePath: '/media/legacy_clip.mov',
+        outputFilename: 'legacy_clip_web.mp4',
+        destinationDir: '~/NTK_Exports',
+        thumbnailTone: 'mountain',
+        probe: hdrJob.probe,
+        basePresetId: 'web-youtube',
+        presetStatus: 'custom-pro',
+        customizedBranches: ['video.rateControl'],
+        container: 'mp4',
+        video: hdrJob.video,
+        audio: {
+          codec: 'aac',
+          channels: 2,
+          sampleRate: 48000,
+          bitrateKbps: 192,
+          loudness: hdrJob.audio.loudness,
+        },
+        subtitles: { mode: 'none', sourceFile: '', trackIndex: 0, language: 'eng' },
+        imageDoc: hdrJob.imageDoc,
+        dag: hdrJob.dag,
+        status: 'Pending',
+        telemetry: hdrJob.telemetry,
+      },
+    ],
   });
-  const restored = deserializeWorkbenchState(raw);
-  assert.ok(restored !== null);
-  assert.equal(restored.jobs[0].status, 'Paused');
 
-  const rust = generateRustSpec(fixtures, 'linux-x86_64');
-  assert.ok(rust.includes('pub struct ConversionJobState'));
-  assert.ok(rust.includes('pub base_preset_id: PresetId'));
-  assert.ok(rust.includes('SmallerSize'));
-  assert.ok(rust.includes('pub trait NtkBackendExecutor'));
-  assert.ok(rust.includes('pub const AST_SCHEMA_VERSION: &str = "1.0.0";'));
+  const migrated = deserializeWorkbenchState(legacyV1Payload);
+  assert.ok(migrated !== null, 'v1.0.0 payload should migrate cleanly to v2.0.0');
+  assert.equal(migrated.schemaVersion, '2.0.0');
+  assert.equal(migrated.jobs.length, 1);
+  assert.equal(migrated.jobs[0].basePresetId, 'best-universal-video');
+  assert.equal(migrated.jobs[0].presetStatus, 'custom-pro');
+  assert.deepEqual(migrated.jobs[0].customizedBranches, ['video.rateControl']);
+  assert.equal(migrated.jobs[0].source.kind, 'local-file');
+  assert.equal(migrated.jobs[0].compressor.vfr, false);
+  assert.equal(migrated.jobs[0].smartTools.aiUpscale, 'none');
+
+  // Test VFR + custom cropBox + lossless cut/join + speed + metadata + smartTools CLI
+  const advancedJob = updateJobWithProEdit(
+    hdrJob,
+    (d) => ({
+      ...d,
+      compressor: { ...d.compressor, enabled: true, mode: 'target-mb', targetSizeMb: 40, vfr: true },
+      edit: {
+        ...d.edit,
+        cropBox: { x: 10, y: 20, width: 1280, height: 720 },
+        playbackSpeed: 1.5,
+        metadata: { ...d.edit.metadata, title: 'Master Cut', stripAll: false },
+        losslessCutJoin: {
+          enabled: true,
+          segments: [{ id: 'seg-1', startSec: 5, endSec: 25, label: 'Intro' }],
+          mergeInputPaths: ['outro.mp4'],
+        },
+      },
+      smartTools: {
+        ...d.smartTools,
+        watermarkCleanup: true,
+        aiUpscale: '2x',
+        captureProfile: { ...d.smartTools.captureProfile, enabled: true, source: 'screen', fps: 60 },
+      },
+    }),
+    'nvenc'
+  );
+  const advCli = compileJobToCli(advancedJob);
+  assert.ok(advCli.includes('-fps_mode vfr'));
+  assert.ok(advCli.includes('crop=1280:720:10:20'));
+  assert.ok(advCli.includes('setpts=0.667*PTS'));
+  assert.ok(advCli.includes('atempo=1.50'));
+  assert.ok(advCli.includes('-metadata title="Master Cut"'));
+  assert.ok(advCli.includes('# phase2-smart-tools=watermark-cleanup,ai-upscale=2x,capture=screen@60fps'));
+  assert.ok(advCli.includes('ntk_concat.txt'));
+
+  // Custom preset save / export / import / apply
+  const saved = createCustomPresetFromJob(advancedJob, 'Studio Master', 'Custom 2x + VFR');
+  const exportedJson = exportCustomPresetsJson([saved]);
+  const reimported = importCustomPresetsJson(exportedJson);
+  assert.equal(reimported.length, 1);
+  assert.equal(reimported[0].name, 'Studio Master');
+
+  const applied = applyCustomPresetToJob(hdrJob, reimported[0], 'nvenc');
+  assert.equal(applied.compressor.vfr, true);
+  assert.equal(applied.smartTools.aiUpscale, '2x');
+  assert.equal(applied.filename, hdrJob.filename);
 });

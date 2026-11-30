@@ -4,27 +4,38 @@ import type {
   ChunkStrategy,
   ContainerFormat,
   ConversionJobState,
+  CustomUserPreset,
+  DownloadSpec,
   HwAccelMode,
   PixelFormat,
+  PresetId,
   RateControlMode,
+  SubtitleFormat,
   SubtitleMode,
   ToneMapAlgorithm,
   VideoCodec,
+  WatchFolderRule,
 } from '../core/types';
 import {
   compileJobToCli,
   estimateOutputBytes,
   formatBytes,
   formatDuration,
+  generateRustSpec,
 } from '../core/compiler';
+import { PRESET_DEFINITIONS } from '../core/presets';
 import { validateJobAst } from '../core/validator';
 import { browserPhase1Adapter } from '../core/adapter';
 import { MediaThumb } from './MediaThumb';
+import { ProEditPanels } from './ProEditPanels';
+import { AutomationPanels } from './AutomationPanels';
+import { UrlIngestBar } from './UrlIngestBar';
 import {
   AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
+  CloudDownload,
   Code2,
   Copy,
   Download,
@@ -41,11 +52,15 @@ import {
 interface ProWorkspaceProps {
   jobs: ConversionJobState[];
   selectedJobId: string | null;
+  phase2TargetOs: string;
+  customPresets: CustomUserPreset[];
+  watchFolderRules: WatchFolderRule[];
   onSelectJob: (id: string) => void;
   onProEdit: (jobId: string, updater: (draft: ConversionJobState) => ConversionJobState) => void;
   onRequestResetPreset: (jobId: string) => void;
   onApplyValidationFix: (jobId: string, issueId: string) => void;
   onAddFiles: (files: FileList | File[]) => void;
+  onAddUrls: (rawUrls: string, options: Partial<DownloadSpec>) => void;
   onClearQueue: () => void;
   onStartAll: () => void;
   onPauseAll: () => void;
@@ -54,6 +69,16 @@ interface ProWorkspaceProps {
   onOpenDagView: () => void;
   onDownloadJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+  onBulkApplyPreset: (jobIds: string[], presetId: PresetId) => void;
+  onBulkRemoveJobs: (jobIds: string[]) => void;
+  onSaveCustomPreset: (name: string, description: string) => void;
+  onApplyCustomPreset: (presetId: string) => void;
+  onDeleteCustomPreset: (presetId: string) => void;
+  onExportCustomPresets: () => void;
+  onImportCustomPresets: (rawJson: string) => void;
+  onAddWatchRule: (rule: Omit<WatchFolderRule, 'id'>) => void;
+  onToggleWatchRule: (ruleId: string) => void;
+  onDeleteWatchRule: (ruleId: string) => void;
 }
 
 function SectionCard({
@@ -87,7 +112,9 @@ function SectionCard({
         </div>
         {badge && <span className="text-[11px] font-mono text-[#fbbf24]">{badge}</span>}
       </button>
-      {open && <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-[#2c3446]">{children}</div>}
+      {open && (
+        <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-[#2c3446]">{children}</div>
+      )}
     </div>
   );
 }
@@ -101,11 +128,15 @@ const inputClasses =
 export function ProWorkspace({
   jobs,
   selectedJobId,
+  phase2TargetOs,
+  customPresets,
+  watchFolderRules,
   onSelectJob,
   onProEdit,
   onRequestResetPreset,
   onApplyValidationFix,
   onAddFiles,
+  onAddUrls,
   onClearQueue,
   onStartAll,
   onPauseAll,
@@ -114,15 +145,35 @@ export function ProWorkspace({
   onOpenDagView,
   onDownloadJob,
   onRetryJob,
+  onBulkApplyPreset,
+  onBulkRemoveJobs,
+  onSaveCustomPreset,
+  onApplyCustomPreset,
+  onDeleteCustomPreset,
+  onExportCustomPresets,
+  onImportCustomPresets,
+  onAddWatchRule,
+  onToggleWatchRule,
+  onDeleteWatchRule,
 }: ProWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [inspectorTab, setInspectorTab] = useState<'cli-ast' | 'rust'>('cli-ast');
+  const [showUrlForm, setShowUrlForm] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
   const [copiedAst, setCopiedAst] = useState(false);
+  const [copiedRust, setCopiedRust] = useState(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [checkedJobIds, setCheckedJobIds] = useState<string[]>([]);
+  const [bulkPresetId, setBulkPresetId] = useState<PresetId>('best-universal-video');
 
   const selectedJob = useMemo(
     () => jobs.find((j) => j.id === selectedJobId) ?? jobs[0] ?? null,
     [jobs, selectedJobId]
+  );
+
+  const validCheckedIds = useMemo(
+    () => checkedJobIds.filter((id) => jobs.some((j) => j.id === id)),
+    [checkedJobIds, jobs]
   );
 
   const compiledCli = useMemo(
@@ -136,13 +187,19 @@ export function ProWorkspace({
       schemaVersion: selectedJob.schemaVersion,
       id: selectedJob.id,
       filename: selectedJob.filename,
+      source: selectedJob.source,
       basePresetId: selectedJob.basePresetId,
       presetStatus: selectedJob.presetStatus,
       customizedBranches: selectedJob.customizedBranches,
       container: selectedJob.container,
       video: selectedJob.video,
+      compressor: selectedJob.compressor,
+      edit: selectedJob.edit,
+      watermark: selectedJob.watermark,
       audio: selectedJob.audio,
       subtitles: selectedJob.subtitles,
+      imageDoc: selectedJob.imageDoc,
+      smartTools: selectedJob.smartTools,
       dag: {
         chunkStrategy: selectedJob.dag.chunkStrategy,
         chunkDurationSec: selectedJob.dag.chunkDurationSec,
@@ -153,6 +210,11 @@ export function ProWorkspace({
     };
     return JSON.stringify(cleanAst, null, 2);
   }, [selectedJob]);
+
+  const rustPreview = useMemo(
+    () => generateRustSpec(selectedJob ? [selectedJob] : jobs, phase2TargetOs),
+    [selectedJob, jobs, phase2TargetOs]
+  );
 
   const validationIssues = useMemo(
     () => (selectedJob ? validateJobAst(selectedJob) : []),
@@ -182,7 +244,6 @@ export function ProWorkspace({
 
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-      {/* Hidden file input for Add File button */}
       <input
         ref={fileInputRef}
         type="file"
@@ -198,7 +259,7 @@ export function ProWorkspace({
         aria-label="Add media files to batch queue"
       />
 
-      {/* LEFT COLUMN (7 cols): Granular Encoding Controls */}
+      {/* LEFT COLUMN (7 cols): Granular Encoding & Media Editing Controls */}
       <section
         aria-label="Granular Encoding Controls"
         className="xl:col-span-7 rounded-xl bg-[#1b202b] border border-[#2f384a] p-4 sm:p-5 space-y-4"
@@ -206,7 +267,7 @@ export function ProWorkspace({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-semibold text-[#f1f5f9] tracking-tight">
-              Granular Encoding Controls
+              Granular Encoding &amp; Pipeline Controls
             </h2>
             {selectedJob && (
               <p className="text-xs text-[#8f9cb3] mt-0.5">
@@ -242,20 +303,23 @@ export function ProWorkspace({
         </div>
 
         {!selectedJob ? (
-          <div className="rounded-xl bg-[#212734] border border-[#313a4d] p-8 text-center space-y-3">
-            <p className="text-sm font-medium text-[#dce4f0]">No files queued yet</p>
-            <p className="text-xs text-[#8b98b0]">
-              Add media files to inspect encoding controls, live FFmpeg CLI flags, and the canonical JSON AST.
-            </p>
-            <div className="flex items-center justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#3b82f6] hover:bg-[#2563eb] text-white cursor-pointer"
-              >
-                Add Files...
-              </button>
+          <div className="space-y-4">
+            <div className="rounded-xl bg-[#212734] border border-[#313a4d] p-8 text-center space-y-3">
+              <p className="text-sm font-medium text-[#dce4f0]">No files or URLs queued yet</p>
+              <p className="text-xs text-[#8b98b0]">
+                Add local media files or paste a stream URL below to inspect encoding controls, live FFmpeg/yt-dlp CLI flags, JSON AST v2.0.0, and the Phase 2 Rust spec.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#3b82f6] hover:bg-[#2563eb] text-white cursor-pointer"
+                >
+                  Add Local Files...
+                </button>
+              </div>
             </div>
+            <UrlIngestBar onAddUrls={onAddUrls} compact />
           </div>
         ) : (
           <>
@@ -298,7 +362,10 @@ export function ProWorkspace({
             <SectionCard
               title="Container & Codecs"
               badge={
-                hasBranch('container') || hasBranch('video.codec') || hasBranch('video.hwAccel') || hasBranch('audio.codec')
+                hasBranch('container') ||
+                hasBranch('video.codec') ||
+                hasBranch('video.hwAccel') ||
+                hasBranch('audio.codec')
                   ? 'Customized'
                   : undefined
               }
@@ -322,22 +389,27 @@ export function ProWorkspace({
                       <option value="mkv">.mkv (Matroska)</option>
                       <option value="webm">.webm (WebM)</option>
                       <option value="mov">.mov (QuickTime)</option>
+                      <option value="gif">.gif (Animated GIF)</option>
                     </optgroup>
                     <optgroup label="Audio Containers">
                       <option value="mp3">.mp3</option>
                       <option value="m4a">.m4a</option>
                       <option value="flac">.flac</option>
+                      <option value="wav">.wav</option>
+                      <option value="opus">.opus</option>
                     </optgroup>
-                    <optgroup label="Image & Document">
+                    <optgroup label="Image, Subtitles & Document">
                       <option value="webp">.webp</option>
                       <option value="avif">.avif</option>
                       <option value="png">.png</option>
                       <option value="jpg">.jpg</option>
-                      <option value="gif">.gif</option>
                       <option value="svg">.svg</option>
                       <option value="pdf">.pdf</option>
                       <option value="md">.md</option>
                       <option value="txt">.txt</option>
+                      <option value="srt">.srt</option>
+                      <option value="vtt">.vtt</option>
+                      <option value="ass">.ass</option>
                     </optgroup>
                   </select>
                 </label>
@@ -362,6 +434,7 @@ export function ProWorkspace({
                     <option value="libsvtav1">libsvtav1 (AV1)</option>
                     <option value="libvpx-vp9">libvpx-vp9 (VP9)</option>
                     <option value="prores_ks">prores_ks (Apple ProRes)</option>
+                    <option value="gif">gif (Palette GIF)</option>
                     <option value="copy">copy (Stream Copy)</option>
                     <option value="none">none (Disable Video)</option>
                   </select>
@@ -423,7 +496,11 @@ export function ProWorkspace({
             {/* 2. Video Parameters */}
             <SectionCard
               title="Video Parameters"
-              badge={hasBranch('video.rateControl') || hasBranch('video.resolution') ? 'Customized' : undefined}
+              badge={
+                hasBranch('video.rateControl') || hasBranch('video.resolution')
+                  ? 'Customized'
+                  : undefined
+              }
             >
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
                 <label className="block space-y-1.5">
@@ -589,9 +666,13 @@ export function ProWorkspace({
               </div>
             </SectionCard>
 
-            {/* 3. Advanced Video */}
+            {/* 3. Modular UniConverter-Style Pro Panels (URL Stream, Compressor, Trim/Crop/Rotate/GIF, Watermark, Image Batch) */}
+            <ProEditPanels job={selectedJob} onProEdit={onProEdit} hasBranch={hasBranch} />
+
+            {/* 4. Advanced Video */}
             <SectionCard
-              title="Advanced Video"
+              title="Advanced Video & HDR Color"
+              defaultOpen={false}
               badge={
                 hasBranch('video.pixelFormat') ||
                 hasBranch('video.toneMap') ||
@@ -646,9 +727,10 @@ export function ProWorkspace({
                   </select>
                 </label>
 
-                {/* HDR-to-SDR Tone Mapping Toggle + Algorithm */}
                 <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-lg bg-[#161a24] border border-[#333d50]">
-                  <span className="text-xs font-medium text-[#dce4f0]">HDR-to-SDR Tone-Mapping</span>
+                  <span className="text-xs font-medium text-[#dce4f0]">
+                    HDR-to-SDR Tone-Mapping
+                  </span>
                   <button
                     type="button"
                     role="switch"
@@ -719,13 +801,14 @@ export function ProWorkspace({
               </label>
             </SectionCard>
 
-            {/* 4. Audio & Subtitles */}
+            {/* 5. Audio Enhance, Loudness & Subtitles */}
             <SectionCard
-              title="Audio & Subtitles"
+              title="Audio Enhance, Loudness & Subtitles"
               badge={
                 hasBranch('audio.bitrate') ||
                 hasBranch('audio.channels') ||
                 hasBranch('audio.loudness') ||
+                hasBranch('audio.enhance') ||
                 hasBranch('subtitles')
                   ? 'Customized'
                   : undefined
@@ -757,7 +840,11 @@ export function ProWorkspace({
                   <span className="text-xs text-[#9aa7bc]">Audio Channels</span>
                   <select
                     aria-label="Audio Channels"
-                    value={selectedJob.audio.channels === null ? 'source' : String(selectedJob.audio.channels)}
+                    value={
+                      selectedJob.audio.channels === null
+                        ? 'source'
+                        : String(selectedJob.audio.channels)
+                    }
                     onChange={(e) =>
                       onProEdit(selectedJob.id, (d) => ({
                         ...d,
@@ -777,6 +864,103 @@ export function ProWorkspace({
                 </label>
               </div>
 
+              {/* Audio Enhance Toggles */}
+              <div className="flex flex-wrap items-center gap-4 px-3.5 py-2.5 rounded-lg bg-[#161a24] border border-[#30394c] text-xs text-[#dce4f0]">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedJob.audio.enhance.noiseReduction}
+                    onChange={(e) =>
+                      onProEdit(selectedJob.id, (d) => ({
+                        ...d,
+                        audio: {
+                          ...d.audio,
+                          enhance: { ...d.audio.enhance, noiseReduction: e.target.checked },
+                        },
+                      }))
+                    }
+                    className="accent-[#3b82f6]"
+                  />
+                  <span>Noise Reduction (afftdn)</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedJob.audio.enhance.vocalClarity}
+                    onChange={(e) =>
+                      onProEdit(selectedJob.id, (d) => ({
+                        ...d,
+                        audio: {
+                          ...d.audio,
+                          enhance: { ...d.audio.enhance, vocalClarity: e.target.checked },
+                        },
+                      }))
+                    }
+                    className="accent-[#3b82f6]"
+                  />
+                  <span>Vocal / Speech Clarity EQ</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedJob.audio.enhance.vocalIsolation}
+                    onChange={(e) =>
+                      onProEdit(selectedJob.id, (d) => ({
+                        ...d,
+                        audio: {
+                          ...d.audio,
+                          enhance: { ...d.audio.enhance, vocalIsolation: e.target.checked },
+                        },
+                      }))
+                    }
+                    className="accent-[#3b82f6]"
+                  />
+                  <span>Vocal Isolation</span>
+                </label>
+
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedJob.audio.enhance.deEsser}
+                    onChange={(e) =>
+                      onProEdit(selectedJob.id, (d) => ({
+                        ...d,
+                        audio: {
+                          ...d.audio,
+                          enhance: { ...d.audio.enhance, deEsser: e.target.checked },
+                        },
+                      }))
+                    }
+                    className="accent-[#3b82f6]"
+                  />
+                  <span>De-Esser</span>
+                </label>
+              </div>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs text-[#9aa7bc]">
+                  Cover Art Image (optional — exports audio-to-video when container is .mp4)
+                </span>
+                <input
+                  type="text"
+                  aria-label="Audio Cover Image Path"
+                  placeholder="e.g. album_cover.jpg"
+                  value={selectedJob.audio.enhance.coverImagePath}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      audio: {
+                        ...d.audio,
+                        enhance: { ...d.audio.enhance, coverImagePath: e.target.value },
+                      },
+                    }))
+                  }
+                  className={inputClasses}
+                />
+              </label>
+
               {/* Two-Pass EBU R128 Loudness Normalization */}
               <div className="rounded-lg bg-[#161a24] border border-[#30394c] p-3.5 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -785,7 +969,7 @@ export function ProWorkspace({
                       Two-Pass EBU R128 Loudness Normalization
                     </span>
                     <p className="text-[11px] text-[#8593ab]">
-                      Measures integrated loudness in Pass 1 and applies linear gain in Pass 2
+                      Emits Pass 1 measurement JSON + Pass 2 linear gain normalization
                     </p>
                   </div>
                   <button
@@ -880,8 +1064,8 @@ export function ProWorkspace({
                 )}
               </div>
 
-              {/* Subtitles Mode + Track File */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {/* Subtitles Mode + Format + Track File */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <label className="block space-y-1.5">
                   <span className="text-xs text-[#9aa7bc]">Subtitles Mode</span>
                   <select
@@ -896,14 +1080,39 @@ export function ProWorkspace({
                     className={selectClasses}
                   >
                     <option value="none">None</option>
+                    <option value="soft-mux">Soft-Mux Track</option>
                     <option value="sidecar-srt">Sidecar SRT (.srt)</option>
                     <option value="sidecar-vtt">Sidecar WebVTT (.vtt)</option>
+                    <option value="sidecar-ass">Sidecar ASS (.ass)</option>
                     <option value="burn-in">Burn Captions (Hardsub)</option>
                   </select>
                 </label>
 
                 <label className="block space-y-1.5">
-                  <span className="text-xs text-[#9aa7bc]">Subtitle Track / Source File</span>
+                  <span className="text-xs text-[#9aa7bc]">Subtitle Format</span>
+                  <select
+                    aria-label="Subtitle Output Format"
+                    disabled={selectedJob.subtitles.mode === 'none'}
+                    value={selectedJob.subtitles.outputFormat}
+                    onChange={(e) =>
+                      onProEdit(selectedJob.id, (d) => ({
+                        ...d,
+                        subtitles: {
+                          ...d.subtitles,
+                          outputFormat: e.target.value as SubtitleFormat,
+                        },
+                      }))
+                    }
+                    className={`${selectClasses} disabled:opacity-45`}
+                  >
+                    <option value="srt">SRT</option>
+                    <option value="vtt">WebVTT</option>
+                    <option value="ass">ASS / SSA</option>
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs text-[#9aa7bc]">Subtitle File</span>
                   <input
                     type="text"
                     disabled={selectedJob.subtitles.mode === 'none'}
@@ -919,9 +1128,100 @@ export function ProWorkspace({
                   />
                 </label>
               </div>
+
+              {/* External Soft-Mux Subtitle Tracks */}
+              {selectedJob.subtitles.mode === 'soft-mux' && (
+                <div className="pt-2 border-t border-[#2c3446] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[#9aa7bc]">
+                      External Subtitle Tracks ({selectedJob.subtitles.externalTracks.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onProEdit(selectedJob.id, (d) => ({
+                          ...d,
+                          subtitles: {
+                            ...d.subtitles,
+                            externalTracks: [
+                              ...d.subtitles.externalTracks,
+                              {
+                                id: `sub-${Date.now()}`,
+                                path: `captions_${d.subtitles.externalTracks.length + 1}.srt`,
+                                language: 'eng',
+                                label: `Track ${d.subtitles.externalTracks.length + 1}`,
+                              },
+                            ],
+                          },
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs bg-[#253652] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#2c4266] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Add Track
+                    </button>
+                  </div>
+                  {selectedJob.subtitles.externalTracks.map((trk) => (
+                    <div key={trk.id} className="grid grid-cols-12 gap-2 items-center">
+                      <input
+                        type="text"
+                        aria-label="External subtitle path"
+                        value={trk.path}
+                        onChange={(e) =>
+                          onProEdit(selectedJob.id, (d) => ({
+                            ...d,
+                            subtitles: {
+                              ...d.subtitles,
+                              externalTracks: d.subtitles.externalTracks.map((t) =>
+                                t.id === trk.id ? { ...t, path: e.target.value } : t
+                              ),
+                            },
+                          }))
+                        }
+                        className="col-span-7 px-2.5 py-1.5 rounded bg-[#161a24] border border-[#333d50] text-xs font-mono text-[#eef2f7]"
+                      />
+                      <input
+                        type="text"
+                        aria-label="External subtitle language"
+                        value={trk.language}
+                        onChange={(e) =>
+                          onProEdit(selectedJob.id, (d) => ({
+                            ...d,
+                            subtitles: {
+                              ...d.subtitles,
+                              externalTracks: d.subtitles.externalTracks.map((t) =>
+                                t.id === trk.id ? { ...t, language: e.target.value } : t
+                              ),
+                            },
+                          }))
+                        }
+                        className="col-span-4 px-2.5 py-1.5 rounded bg-[#161a24] border border-[#333d50] text-xs font-mono text-[#eef2f7]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={`Remove subtitle track ${trk.path}`}
+                        onClick={() =>
+                          onProEdit(selectedJob.id, (d) => ({
+                            ...d,
+                            subtitles: {
+                              ...d.subtitles,
+                              externalTracks: d.subtitles.externalTracks.filter(
+                                (t) => t.id !== trk.id
+                              ),
+                            },
+                          }))
+                        }
+                        className="col-span-1 flex justify-center text-[#9aa7bc] hover:text-[#fca5a5] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </SectionCard>
 
-            {/* 5. Chunking & Execution DAG */}
+            {/* 6. Chunking & Execution DAG */}
             <SectionCard
               title="Chunking & Execution DAG"
               defaultOpen={false}
@@ -1005,256 +1305,417 @@ export function ProWorkspace({
             </SectionCard>
           </>
         )}
+
+        {/* Automation: Custom User Presets & Watch-Folder Rules (always accessible in Pro Mode) */}
+        <AutomationPanels
+          selectedJob={selectedJob}
+          customPresets={customPresets}
+          watchFolderRules={watchFolderRules}
+          onSaveCustomPreset={onSaveCustomPreset}
+          onApplyCustomPreset={onApplyCustomPreset}
+          onDeleteCustomPreset={onDeleteCustomPreset}
+          onExportCustomPresets={onExportCustomPresets}
+          onImportCustomPresets={onImportCustomPresets}
+          onAddWatchRule={onAddWatchRule}
+          onToggleWatchRule={onToggleWatchRule}
+          onDeleteWatchRule={onDeleteWatchRule}
+        />
       </section>
 
-      {/* RIGHT COLUMN (5 cols): Stacked Inspector + Batch Queue */}
-      <aside className="xl:col-span-5 space-y-5">
-        {/* Top Card: Compiled CLI & JSON AST Inspector */}
+      {/* RIGHT COLUMN (5 cols): Stacked Inspector (CLI / JSON AST / Rust Spec) + Batch Queue */}
+      <aside className="xl:col-span-5 space-y-5 xl:sticky xl:top-20">
         <section
-          aria-label="Compiled CLI and JSON AST Inspector"
+          aria-label="Compiled CLI, JSON AST, and Rust Spec Inspector"
           className="rounded-xl bg-[#1b202b] border border-[#2f384a] p-4 sm:p-5 space-y-4"
         >
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-semibold text-[#f1f5f9] tracking-tight">
-              Compiled CLI &amp; JSON AST
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-semibold text-[#f1f5f9]">
+              Compiled CLI &amp; AST Inspector
             </h2>
-            <span className="text-xs text-[#8d9ab0] font-medium">Inspector</span>
-          </div>
-
-          {/* CLI Box */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#a6b3c7]">CLI</span>
+            <div
+              role="tablist"
+              aria-label="Inspector View"
+              className="flex items-center gap-1 p-0.5 rounded-lg bg-[#131720] border border-[#2c3446]"
+            >
               <button
                 type="button"
-                disabled={!selectedJob}
-                onClick={() => copyText(compiledCli, setCopiedCli)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-[#252c3b] border border-[#3a455a] text-[#dce4f0] hover:bg-[#2f384c] transition-colors disabled:opacity-40 cursor-pointer"
+                role="tab"
+                aria-selected={inspectorTab === 'cli-ast'}
+                onClick={() => setInspectorTab('cli-ast')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                  inspectorTab === 'cli-ast'
+                    ? 'bg-[#3b82f6] text-white'
+                    : 'bg-transparent text-[#8d9ab0] hover:text-white'
+                }`}
               >
-                {copiedCli ? (
-                  <>
-                    <Check className="w-3 h-3 text-[#4ade80]" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3 h-3" />
-                    Copy
-                  </>
-                )}
+                CLI &amp; JSON AST
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inspectorTab === 'rust'}
+                onClick={() => setInspectorTab('rust')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                  inspectorTab === 'rust'
+                    ? 'bg-[#3b82f6] text-white'
+                    : 'bg-transparent text-[#8d9ab0] hover:text-white'
+                }`}
+              >
+                ntk_core_spec.rs
               </button>
             </div>
-            <pre className="p-3 rounded-lg bg-[#131720] border border-[#2d3648] text-xs font-mono text-[#dce7f8] whitespace-pre-wrap break-all max-h-28 overflow-y-auto leading-relaxed">
-              {selectedJob ? compiledCli : 'Select a job to compile CLI pipeline flags...'}
-            </pre>
           </div>
 
-          {/* JSON AST Box */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-[#a6b3c7]">
-                JSON AST <span className="font-mono text-[#6e7d97]">(v1.0.0)</span>
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={!selectedJob}
-                  onClick={() => copyText(formattedAst, setCopiedAst)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#252c3b] border border-[#3a455a] text-[#dce4f0] hover:bg-[#2f384c] transition-colors disabled:opacity-40 cursor-pointer"
-                >
-                  {copiedAst ? <Check className="w-3 h-3 text-[#4ade80]" /> : <Copy className="w-3 h-3" />}
-                  {copiedAst ? 'Copied' : 'JSON'}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenExportModal}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#1f3250] border border-[#3b82f6]/45 text-[#bfdbfe] hover:bg-[#274066] transition-colors cursor-pointer"
-                >
-                  <Code2 className="w-3 h-3" />
-                  Rust Spec
-                </button>
+          {inspectorTab === 'cli-ast' ? (
+            <>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[#9aa7bc]">Compiled Pipeline CLI</span>
+                  <button
+                    type="button"
+                    disabled={!compiledCli}
+                    onClick={() => copyText(compiledCli, setCopiedCli)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs bg-[#242b3a] border border-[#364156] text-[#dce4f0] hover:bg-[#2d3649] disabled:opacity-40 cursor-pointer"
+                  >
+                    {copiedCli ? (
+                      <>
+                        <Check className="w-3 h-3 text-[#4ade80]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        Copy
+                      </>
+                    )}
+                  </button>
+                </div>
+                <pre className="p-3.5 rounded-lg bg-[#12161f] border border-[#2d3648] text-xs font-mono text-[#dce7f8] whitespace-pre-wrap break-all leading-relaxed max-h-48 overflow-y-auto">
+                  {compiledCli || 'Add a file or URL to preview compiled yt-dlp / FFmpeg CLI flags.'}
+                </pre>
               </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-[#9aa7bc]">
+                    JSON AST (schemaVersion: 2.0.0)
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!selectedJob}
+                      onClick={() => copyText(formattedAst, setCopiedAst)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs bg-[#242b3a] border border-[#364156] text-[#dce4f0] hover:bg-[#2d3649] disabled:opacity-40 cursor-pointer"
+                    >
+                      {copiedAst ? (
+                        <>
+                          <Check className="w-3 h-3 text-[#4ade80]" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          Copy JSON
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenExportModal}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs bg-[#1e3252] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#274069] cursor-pointer"
+                    >
+                      <Code2 className="w-3 h-3" />
+                      Export
+                    </button>
+                  </div>
+                </div>
+                <pre className="p-3.5 rounded-lg bg-[#12161f] border border-[#2d3648] text-xs font-mono text-[#b9d2f7] leading-relaxed max-h-60 overflow-auto">
+                  {formattedAst}
+                </pre>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#9aa7bc]">
+                  Phase 2 Rust Spec (ntk_core_spec.rs · {phase2TargetOs})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => copyText(rustPreview, setCopiedRust)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs bg-[#242b3a] border border-[#364156] text-[#dce4f0] hover:bg-[#2d3649] cursor-pointer"
+                  >
+                    {copiedRust ? (
+                      <>
+                        <Check className="w-3 h-3 text-[#4ade80]" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3" />
+                        Copy Rust
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onOpenExportModal}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs bg-[#1e3252] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#274069] cursor-pointer"
+                  >
+                    <Code2 className="w-3 h-3" />
+                    Full Drawer
+                  </button>
+                </div>
+              </div>
+              <pre className="p-3.5 rounded-lg bg-[#12161f] border border-[#2d3648] text-xs font-mono text-[#c9dbf7] leading-relaxed max-h-[420px] overflow-auto">
+                {rustPreview}
+              </pre>
             </div>
-            <pre className="p-3 rounded-lg bg-[#131720] border border-[#2d3648] text-[11.5px] font-mono text-[#a9c7f5] overflow-auto max-h-56 leading-relaxed">
-              {formattedAst}
-            </pre>
-          </div>
+          )}
         </section>
 
-        {/* Bottom Card: Compact Batch Queue (Matches Pro Screenshot Reference) */}
+        {/* Bottom Card: Batch Queue */}
         <section
           aria-label="Pro Batch Queue"
           className="rounded-xl bg-[#1b202b] border border-[#2f384a] p-4 sm:p-5 space-y-3.5"
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-[#f1f5f9] tracking-tight">Batch Queue</h2>
-              <p className="text-xs text-[#8c99b0] mt-0.5 tabular-nums">
-                {jobs.length} {jobs.length === 1 ? 'Item' : 'Items'} · Drag cards to reorder
-              </p>
+              <h2 className="text-base font-semibold text-[#f1f5f9]">Batch Queue</h2>
+              <div className="text-xs text-[#8d9ab0] tabular-nums">{jobs.length} Items</div>
             </div>
 
-            <div className="flex flex-col items-end gap-2">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#252c3b] border border-[#3a455a] text-[#dce4f0] hover:bg-[#2f384c] transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Plus className="w-3 h-3" />
-                  Add File
-                </button>
-                <button
-                  type="button"
-                  disabled={jobs.length === 0}
-                  onClick={onClearQueue}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium bg-[#252c3b] border border-[#3a455a] text-[#cbd5e1] hover:text-[#fca5a5] hover:border-[#ef4444]/40 transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  Clear Queue
-                </button>
-              </div>
-
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#252c3b] border border-[#384357] text-[#dce4f0] hover:bg-[#2f384c] transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Add File
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUrlForm((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#182c38] border border-[#06b6d4]/45 text-[#a5f3fc] hover:bg-[#1e3a4a] transition-colors cursor-pointer"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                Add URL
+              </button>
               <button
                 type="button"
                 disabled={jobs.length === 0}
-                onClick={anyRunning ? onPauseAll : onStartAll}
-                className={`w-full inline-flex items-center justify-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap ${
-                  anyRunning
-                    ? 'bg-[#d97706] hover:bg-[#b45309] text-white'
-                    : 'bg-[#3b82f6] hover:bg-[#2563eb] text-white shadow-[0_2px_10px_rgba(59,130,246,0.3)]'
-                }`}
+                onClick={onClearQueue}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[#252c3b] border border-[#384357] text-[#dce4f0] hover:text-[#fca5a5] hover:border-[#ef4444]/40 disabled:opacity-40 transition-colors cursor-pointer"
               >
-                {anyRunning ? (
-                  <>
-                    <Pause className="w-3.5 h-3.5" />
-                    Pause Batch
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    Start Batch
-                  </>
-                )}
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear
               </button>
+              {anyRunning ? (
+                <button
+                  type="button"
+                  onClick={onPauseAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#d97706] hover:bg-[#b45309] text-white transition-colors cursor-pointer"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  Pause
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={jobs.length === 0}
+                  onClick={onStartAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#3b82f6] hover:bg-[#2563eb] text-white disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  Start Batch
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-0.5">
-            {jobs.map((job, idx) => {
-              const isSelected = selectedJob?.id === job.id;
-              const estBytes = estimateOutputBytes(job);
-              const issues = validateJobAst(job);
+          {showUrlForm && (
+            <UrlIngestBar
+              compact
+              onAddUrls={(raw, opts) => {
+                onAddUrls(raw, opts);
+                setShowUrlForm(false);
+              }}
+            />
+          )}
 
-              return (
-                <div
-                  key={job.id}
-                  draggable
-                  onDragStart={() => setDragIndex(idx)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => {
-                    if (dragIndex !== null && dragIndex !== idx) {
-                      onReorderJobs(dragIndex, idx);
-                    }
-                    setDragIndex(null);
-                  }}
-                  onClick={() => onSelectJob(job.id)}
-                  className={`group rounded-lg border p-2.5 transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#252e41] border-[#4c8bf5]'
-                      : 'bg-[#212734] border-[#313a4d] hover:border-[#46536b]'
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <GripVertical
-                      className="w-3.5 h-3.5 text-[#5a6780] group-hover:text-[#9aa7bc] shrink-0 cursor-grab"
-                      aria-hidden="true"
-                    />
-                    <MediaThumb tone={job.thumbnailTone} mediaKind={job.probe.mediaKind} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-[#eef2f7] truncate">
-                          {job.filename}
-                        </span>
-                        <span className="text-[11px] font-mono text-[#9aa7bc] tabular-nums shrink-0">
-                          {formatBytes(job.probe.fileSizeBytes)}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 mt-0.5 text-[11px] text-[#8593ab]">
-                        <span className="truncate">
-                          {job.status === 'Processing'
-                            ? `${Math.round(job.telemetry.progressPct)}% · ${job.telemetry.ewmaSpeedX.toFixed(1)}x · ${formatDuration(job.telemetry.etaSeconds)}`
-                            : `${job.status} · .${job.container}`}
-                          {job.presetStatus === 'custom-pro' ? ' · Custom' : ''}
-                        </span>
-                        <span className="font-mono text-[#93c5fd] tabular-nums shrink-0">
-                          ~{formatBytes(estBytes)}
-                        </span>
+          {/* Multi-Select Batch Action Toolbar */}
+          {jobs.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#161a24] border border-[#2c3446] text-xs">
+              <label className="inline-flex items-center gap-2 text-[#cbd5e1] cursor-pointer">
+                <input
+                  type="checkbox"
+                  aria-label="Select all batch items"
+                  checked={jobs.length > 0 && validCheckedIds.length === jobs.length}
+                  onChange={(e) =>
+                    setCheckedJobIds(e.target.checked ? jobs.map((j) => j.id) : [])
+                  }
+                  className="accent-[#3b82f6]"
+                />
+                <span>
+                  {validCheckedIds.length > 0
+                    ? `${validCheckedIds.length} selected`
+                    : 'Select items'}
+                </span>
+              </label>
+
+              {validCheckedIds.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label="Bulk preset target"
+                    value={bulkPresetId}
+                    onChange={(e) => setBulkPresetId(e.target.value as PresetId)}
+                    className="px-2 py-1 rounded bg-[#1f2634] border border-[#333d50] text-[11px] text-[#eef2f7]"
+                  >
+                    {PRESET_DEFINITIONS.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onBulkApplyPreset(validCheckedIds, bulkPresetId);
+                      setCheckedJobIds([]);
+                    }}
+                    className="px-2 py-1 rounded bg-[#253652] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#2c4266] cursor-pointer"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onBulkRemoveJobs(validCheckedIds);
+                      setCheckedJobIds([]);
+                    }}
+                    className="px-2 py-1 rounded bg-[#2e181d] border border-[#ef4444]/45 text-[#fecaca] hover:bg-[#3f1f26] cursor-pointer"
+                  >
+                    Remove
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-2 max-h-[360px] overflow-y-auto pr-0.5">
+            {jobs.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#8b98b0] rounded-lg bg-[#161a24] border border-[#2c3446]">
+                Queue is empty. Click &ldquo;Add File&rdquo; or &ldquo;Add URL&rdquo; above.
+              </div>
+            ) : (
+              jobs.map((job, idx) => {
+                const isSelected = selectedJob?.id === job.id;
+                const isChecked = validCheckedIds.includes(job.id);
+                const estOut = estimateOutputBytes(job);
+                const pct = Math.round(job.telemetry.progressPct);
+                return (
+                  <div
+                    key={job.id}
+                    draggable
+                    onDragStart={() => setDragIndex(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragIndex !== null && dragIndex !== idx) {
+                        onReorderJobs(dragIndex, idx);
+                      }
+                      setDragIndex(null);
+                    }}
+                    onClick={() => onSelectJob(job.id)}
+                    className={`group rounded-lg border p-2.5 transition-all cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#263044] border-[#4c8bf5]'
+                        : 'bg-[#212734] border-[#313a4d] hover:border-[#47556e]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${job.filename} for bulk actions`}
+                        checked={isChecked}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={(e) =>
+                          setCheckedJobIds((prev) =>
+                            e.target.checked
+                              ? [...prev, job.id]
+                              : prev.filter((id) => id !== job.id)
+                          )
+                        }
+                        className="accent-[#3b82f6] shrink-0"
+                      />
+                      <GripVertical
+                        className="w-3.5 h-3.5 text-[#62708a] shrink-0 cursor-grab"
+                        aria-hidden="true"
+                      />
+                      <MediaThumb tone={job.thumbnailTone} mediaKind={job.probe.mediaKind} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-[#eef2f7] truncate">
+                            {job.filename}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#93c5fd] shrink-0 tabular-nums">
+                            {formatBytes(estOut)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#8d9ab0] mt-0.5 font-mono tabular-nums">
+                          <span className="truncate">
+                            {job.status} · .{job.container}
+                            {job.status === 'Processing' && job.telemetry.ewmaSpeedX > 0
+                              ? ` · ${job.telemetry.ewmaSpeedX.toFixed(1)}x (${formatDuration(
+                                  job.telemetry.etaSeconds
+                                )})`
+                              : ''}
+                          </span>
+                          {job.status === 'Completed' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDownloadJob(job.id);
+                              }}
+                              aria-label={`Download ${job.filename}`}
+                              className="inline-flex items-center gap-1 text-[#4ade80] hover:text-white cursor-pointer shrink-0"
+                            >
+                              <Download className="w-3 h-3" />
+                              Export
+                            </button>
+                          ) : job.status === 'Failed' || job.status === 'Cancelled' ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRetryJob(job.id);
+                              }}
+                              aria-label={`Retry ${job.filename}`}
+                              className="inline-flex items-center gap-1 text-[#93c5fd] hover:text-white cursor-pointer shrink-0"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              Retry
+                            </button>
+                          ) : (
+                            <span>{pct}%</span>
+                          )}
+                        </div>
+                        {pct > 0 && pct < 100 && (
+                          <div className="h-1 w-full rounded-full bg-[#30394b] mt-1.5 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#46b877] transition-all duration-200"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
-
-                  {/* Inline micro progress bar, retry, or alert */}
-                  {(job.telemetry.progressPct > 0 ||
-                    issues.length > 0 ||
-                    job.status === 'Completed' ||
-                    job.status === 'Failed' ||
-                    job.status === 'Cancelled') && (
-                    <div className="mt-2 pt-2 border-t border-[#2d3648] flex items-center justify-between gap-2">
-                      <div className="flex-1 h-1.5 rounded-full bg-[#30394b] overflow-hidden">
-                        <div
-                          className={`h-full rounded-full transition-all duration-200 ${
-                            job.status === 'Completed'
-                              ? 'bg-[#22c55e]'
-                              : job.status === 'Failed'
-                              ? 'bg-[#ef4444]'
-                              : job.status === 'Paused'
-                              ? 'bg-[#f59e0b]'
-                              : 'bg-[#3b82f6]'
-                          }`}
-                          style={{ width: `${job.telemetry.progressPct}%` }}
-                        />
-                      </div>
-
-                      {issues.length > 0 && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#fbbf24] shrink-0">
-                          <AlertTriangle className="w-3 h-3" />
-                          {issues.length} {issues.length === 1 ? 'issue' : 'issues'}
-                        </span>
-                      )}
-
-                      {(job.status === 'Failed' || job.status === 'Cancelled') && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRetryJob(job.id);
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#93c5fd] hover:text-white shrink-0 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3 h-3" />
-                          Retry
-                        </button>
-                      )}
-
-                      {job.status === 'Completed' && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDownloadJob(job.id);
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#86efac] hover:text-white shrink-0 cursor-pointer"
-                        >
-                          <Download className="w-3 h-3" />
-                          Export
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </section>
       </aside>

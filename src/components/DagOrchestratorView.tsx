@@ -363,6 +363,8 @@ export function DagOrchestratorView({
                               ? 'bg-[#1c3556] border-[#60a5fa] shadow-[0_0_16px_rgba(59,130,246,0.25)]'
                               : isCompleted
                               ? 'bg-[#173026] border-[#22c55e]/50'
+                              : node.kind === 'download'
+                              ? 'bg-[#13313d] border-[#06b6d4]/50'
                               : node.kind === 'filter'
                               ? 'bg-[#252538] border-[#6366f1]/45'
                               : 'bg-[#212734] border-[#343f54]'
@@ -388,6 +390,11 @@ export function DagOrchestratorView({
                           <div className="text-[11px] text-[#95a2b8] mt-1 leading-snug">
                             {node.detail}
                           </div>
+                          {node.kind === 'download' && selectedJob.source.platformHint && (
+                            <div className="mt-1.5 text-[10px] font-mono text-[#67e8f9] truncate">
+                              yt-dlp · {selectedJob.source.platformHint}
+                            </div>
+                          )}
                           {node.filterOp && (
                             <div className="mt-1.5 text-[10px] font-mono text-[#a5b4fc] truncate">
                               -vf {node.filterOp}

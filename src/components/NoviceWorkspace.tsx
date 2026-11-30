@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import type {
   ContainerFormat,
   ConversionJobState,
+  DownloadSpec,
   PresetId,
   ValidationIssue,
 } from '../core/types';
@@ -10,14 +11,18 @@ import { estimateOutputBytes, formatBytes, formatDuration } from '../core/compil
 import { validateJobAst } from '../core/validator';
 import { browserPhase1Adapter } from '../core/adapter';
 import { PresetBadgeIcon } from './MediaThumb';
+import { UrlIngestBar } from './UrlIngestBar';
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUpToLine,
   CheckCircle2,
+  CloudDownload,
   CloudUpload,
   Download,
   FileCheck2,
   Info,
+  Layers,
   Pause,
   Play,
   RotateCcw,
@@ -35,7 +40,10 @@ interface NoviceWorkspaceProps {
   onSelectDefaultPreset: (presetId: PresetId) => void;
   onSelectJob: (id: string) => void;
   onAddFiles: (files: FileList | File[]) => void;
+  onAddUrls: (rawUrls: string, options: Partial<DownloadSpec>) => void;
   onSelectPreset: (jobId: string, presetId: PresetId) => void;
+  onApplyPresetToAll: (presetId: PresetId) => void;
+  onProEdit: (jobId: string, updater: (draft: ConversionJobState) => ConversionJobState) => void;
   onRequestResetPreset: (jobId: string) => void;
   onSwitchToPro: () => void;
   onQuickContainerChange: (jobId: string, container: ContainerFormat) => void;
@@ -57,10 +65,12 @@ const IMAGE_DOC_FORMATS: ContainerFormat[] = [
   'png',
   'jpg',
   'gif',
-  'svg',
   'pdf',
   'md',
   'txt',
+  'srt',
+  'vtt',
+  'ass',
 ];
 
 function StatusBadge({ status }: { status: ConversionJobState['status'] }) {
@@ -74,7 +84,8 @@ function StatusBadge({ status }: { status: ConversionJobState['status'] }) {
     Cancelled: 'bg-[#363e4f] text-[#cbd5e1] border-[#4b5563]/60',
   };
 
-  const label = status === 'Processing' ? 'Converting...' : status === 'Pending' ? 'Queued' : status;
+  const label =
+    status === 'Processing' ? 'Running...' : status === 'Pending' ? 'Queued' : status;
 
   return (
     <span
@@ -92,7 +103,10 @@ export function NoviceWorkspace({
   onSelectDefaultPreset,
   onSelectJob,
   onAddFiles,
+  onAddUrls,
   onSelectPreset,
+  onApplyPresetToAll,
+  onProEdit,
   onRequestResetPreset,
   onSwitchToPro,
   onQuickContainerChange,
@@ -111,6 +125,26 @@ export function NoviceWorkspace({
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [infoPresetId, setInfoPresetId] = useState<PresetId | null>(null);
   const [showJobLogs, setShowJobLogs] = useState(false);
+  const [intentCategory, setIntentCategory] = useState<
+    'all' | 'convert' | 'compress' | 'download' | 'edit' | 'audio' | 'images'
+  >('all');
+
+  const visiblePresets = useMemo(() => {
+    const categoryMap: Record<
+      Exclude<typeof intentCategory, 'all'>,
+      PresetId[]
+    > = {
+      convert: ['best-universal-video', 'fast-social-mobile', 'lossless-archival-master'],
+      compress: ['smart-size-compressor', 'fast-social-mobile'],
+      download: ['url-media-downloader', 'audio-extractor-voice'],
+      edit: ['gif-quick-clip', 'best-universal-video'],
+      audio: ['audio-extractor-voice', 'lossless-archival-master'],
+      images: ['image-batch-convert', 'gif-quick-clip'],
+    };
+    if (intentCategory === 'all') return PRESET_DEFINITIONS;
+    const allowed = new Set(categoryMap[intentCategory]);
+    return PRESET_DEFINITIONS.filter((p) => allowed.has(p.id));
+  }, [intentCategory]);
 
   const selectedJob = useMemo(
     () => jobs.find((j) => j.id === selectedJobId) ?? jobs[0] ?? null,
@@ -144,24 +178,40 @@ export function NoviceWorkspace({
     }
   };
 
+  const activePresetDef = useMemo(() => {
+    const id = selectedJob ? selectedJob.basePresetId : defaultPresetId;
+    return PRESET_DEFINITIONS.find((p) => p.id === id) ?? PRESET_DEFINITIONS[0];
+  }, [selectedJob, defaultPresetId]);
+
   return (
     <div className="space-y-6">
       {/* Section Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-baseline gap-3">
+        <div className="flex flex-wrap items-baseline gap-3">
           <h2 className="text-xl font-semibold text-[#f1f5f9] tracking-tight">Novice View</h2>
           {selectedJob ? (
             <span className="text-xs text-[#8f9cb3]">
-              Active target:{' '}
+              Active item:{' '}
               <span className="text-[#dce4f0] font-medium font-mono">{selectedJob.filename}</span>
             </span>
           ) : (
             <span className="text-xs text-[#8f9cb3]">
-              Default preset for new files:{' '}
-              <span className="text-[#dce4f0] font-medium font-mono">{defaultPresetId}</span>
+              Default goal for incoming media:{' '}
+              <span className="text-[#dce4f0] font-medium">{activePresetDef.name}</span>
             </span>
           )}
         </div>
+
+        {jobs.length > 1 && selectedJob && (
+          <button
+            type="button"
+            onClick={() => onApplyPresetToAll(selectedJob.basePresetId)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#212734] border border-[#343f54] text-[#cbd5e1] hover:text-white hover:border-[#4b83e8] transition-colors cursor-pointer"
+          >
+            <Layers className="w-3.5 h-3.5 text-[#60a5fa]" />
+            Apply &ldquo;{activePresetDef.name}&rdquo; to all ({jobs.length})
+          </button>
+        )}
       </div>
 
       {/* Custom Pro Settings Active Non-Destructive Banner */}
@@ -177,11 +227,11 @@ export function NoviceWorkspace({
                 Custom Pro Settings Active — {selectedJob.filename}
               </div>
               <p className="text-[#d6c29a] mt-0.5">
-                Pro overrides are preserved on branches:{' '}
+                Custom adjustments are preserved on:{' '}
                 <span className="font-mono text-[#fef3c7]">
                   {selectedJob.customizedBranches.join(', ')}
                 </span>
-                . Switching modes will not delete your custom pipeline.
+                . Switching views will never discard your settings.
               </p>
             </div>
           </div>
@@ -205,9 +255,8 @@ export function NoviceWorkspace({
         </div>
       )}
 
-      {/* Top Workspace: Dropzone (Left) + 6 Goal-Oriented Presets Grid (Right) */}
+      {/* Unified Ingest Hub: Local File Dropzone (5 cols) + URL & Batch Link Downloader (7 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-        {/* Dropzone */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -215,7 +264,7 @@ export function NoviceWorkspace({
           }}
           onDragLeave={() => setIsDraggingOver(false)}
           onDrop={handleDrop}
-          className={`lg:col-span-4 rounded-xl border-2 border-dashed transition-colors flex flex-col items-center justify-center text-center p-6 min-h-[210px] ${
+          className={`lg:col-span-5 rounded-xl border-2 border-dashed transition-colors flex flex-col items-center justify-center text-center p-6 min-h-[210px] ${
             isDraggingOver
               ? 'border-[#3b82f6] bg-[#1b2940]/70'
               : 'border-[#394356] bg-[#1a1f29] hover:border-[#4b5972]'
@@ -237,30 +286,81 @@ export function NoviceWorkspace({
           />
 
           <CloudUpload
-            className={`w-11 h-11 mb-3 ${
+            className={`w-10 h-10 mb-3 ${
               isDraggingOver ? 'text-[#60a5fa]' : 'text-[#8e9bb0]'
             }`}
             strokeWidth={1.6}
           />
-          <p className="text-sm font-medium text-[#dce4f0]">Drag &amp; Drop Media Files Here</p>
+          <p className="text-sm font-semibold text-[#eef2f7]">Drag &amp; Drop Local Media</p>
           <p className="text-xs text-[#7f8ca3] mt-1">
-            Video, Audio, Image, Subtitles, PDF &amp; Markdown
+            Video, Audio, Images, Subtitles (.srt/.vtt/.ass), PDF &amp; Markdown
           </p>
 
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <div className="mt-4">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
               className="px-4 py-2 rounded-lg text-xs font-semibold bg-[#2b3242] hover:bg-[#353e52] border border-[#424d63] text-[#f1f5f9] transition-colors cursor-pointer"
             >
-              Add Files...
+              Add Local Files...
             </button>
           </div>
         </div>
 
-        {/* 6 Goal-Oriented Presets Grid */}
-        <div className="lg:col-span-8 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-          {PRESET_DEFINITIONS.map((preset) => {
+        <div className="lg:col-span-7 flex flex-col">
+          <UrlIngestBar onAddUrls={onAddUrls} />
+        </div>
+      </div>
+
+      {/* 8 Goal-Oriented Presets Grid Organized by Intent */}
+      <section aria-label="Goal-Oriented Presets" className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-[#dce4f0]">
+            Choose a Conversion Goal
+          </h3>
+          <div
+            role="tablist"
+            aria-label="Filter goals by intent"
+            className="flex flex-wrap items-center gap-1"
+          >
+            {(
+              [
+                ['all', 'All Goals'],
+                ['convert', 'Convert'],
+                ['compress', 'Compress'],
+                ['download', 'Download'],
+                ['edit', 'Edit & Trim'],
+                ['audio', 'Audio & Subs'],
+                ['images', 'Images & GIFs'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={intentCategory === key}
+                onClick={() => setIntentCategory(key)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  intentCategory === key
+                    ? 'bg-[#253652] text-[#dbeafe] border border-[#3b82f6]/50'
+                    : 'bg-[#1a1f2a] text-[#8f9cb3] border border-[#2c3446] hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={onSwitchToPro}
+              className="px-2.5 py-1 rounded-md text-xs font-medium bg-[#1a1f2a] text-[#93c5fd] border border-[#3b82f6]/35 hover:bg-[#222d42] transition-colors cursor-pointer"
+            >
+              AI, Watch Folders &amp; Pro →
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+          {visiblePresets.map((preset) => {
             const isSelected = selectedJob
               ? selectedJob.basePresetId === preset.id && selectedJob.presetStatus === 'preset'
               : defaultPresetId === preset.id;
@@ -291,7 +391,7 @@ export function NoviceWorkspace({
                   >
                     <PresetBadgeIcon presetId={preset.id} />
                     <div className="min-w-0">
-                      <div className="text-[14px] font-semibold text-[#f1f5f9] leading-snug">
+                      <div className="text-[13px] font-semibold text-[#f1f5f9] leading-snug">
                         {preset.name}
                       </div>
                       <div className="text-xs text-[#95a2b8] mt-1 leading-relaxed">
@@ -303,7 +403,7 @@ export function NoviceWorkspace({
                   <button
                     type="button"
                     onClick={() => setInfoPresetId(showInfo ? null : preset.id)}
-                    aria-label={`Technical details for ${preset.name}`}
+                    aria-label={`Details for ${preset.name}`}
                     aria-expanded={showInfo}
                     className="p-1 rounded-full text-[#7f8ca3] hover:text-white hover:bg-[#2f384a] transition-colors shrink-0 cursor-pointer"
                   >
@@ -319,9 +419,9 @@ export function NoviceWorkspace({
                   <div className="mt-3 pt-2 border-t border-[#2c3445]/70 flex items-center justify-between text-[11px] text-[#7f8ca3]">
                     <span>
                       {isSelected
-                        ? 'Active Preset'
+                        ? 'Active Goal'
                         : isCustomizedBase
-                        ? 'Base Preset (Customized)'
+                        ? 'Base Goal (Customized)'
                         : 'Click to apply'}
                     </span>
                     {isSelected && <CheckCircle2 className="w-3.5 h-3.5 text-[#60a5fa]" />}
@@ -331,18 +431,22 @@ export function NoviceWorkspace({
             );
           })}
         </div>
-      </div>
+      </section>
 
-      {/* Selected Job Pre-Flight Inspection & Validation Bar */}
+      {/* Selected Job Output Comparison & Quick Controls */}
       {selectedJob && (
         <section
-          aria-label="Pre-Flight Media Inspection"
-          className="rounded-xl bg-[#1d222d] border border-[#2f384a] p-4 space-y-3"
+          aria-label="Output Summary and Pre-Flight Inspection"
+          className="rounded-xl bg-[#1d222d] border border-[#2f384a] p-4 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 text-xs font-semibold text-[#dce4f0]">
-              <FileCheck2 className="w-4 h-4 text-[#60a5fa]" />
-              <span>Pre-Flight Media Inspection</span>
+              {selectedJob.source.kind === 'url-stream' ? (
+                <CloudDownload className="w-4 h-4 text-[#22d3ee]" />
+              ) : (
+                <FileCheck2 className="w-4 h-4 text-[#60a5fa]" />
+              )}
+              <span>Before / After Output Comparison</span>
               <span className="text-[#697791]" aria-hidden="true">
                 ·
               </span>
@@ -350,15 +454,14 @@ export function NoviceWorkspace({
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#95a2b8]">
-              <span>
-                Target:{' '}
-                <strong className="font-mono text-[#e2e8f0]">.{selectedJob.container}</strong>
-              </span>
               <span
                 title={browserPhase1Adapter.getCapability(selectedJob).detail}
                 className={`font-mono ${
                   browserPhase1Adapter.getCapability(selectedJob).mode === 'browser-native'
                     ? 'text-[#4ade80]'
+                    : browserPhase1Adapter.getCapability(selectedJob).mode ===
+                      'url-download-pipeline'
+                    ? 'text-[#22d3ee]'
                     : 'text-[#93c5fd]'
                 }`}
               >
@@ -381,74 +484,247 @@ export function NoviceWorkspace({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3 text-xs">
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Container</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 uppercase">
-                {selectedJob.probe.container}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Video Codec</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 truncate">
-                {selectedJob.probe.videoCodec ?? 'None'}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Resolution</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 tabular-nums">
-                {selectedJob.probe.width && selectedJob.probe.height
-                  ? `${selectedJob.probe.width}×${selectedJob.probe.height}`
-                  : 'N/A'}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Frame Rate</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 tabular-nums">
-                {selectedJob.probe.fps ? `${selectedJob.probe.fps} fps` : 'Static'}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Duration</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 tabular-nums">
-                {selectedJob.probe.durationSec > 0
-                  ? formatDuration(selectedJob.probe.durationSec)
-                  : 'Single'}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Audio</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 truncate tabular-nums">
-                {selectedJob.probe.audioCodec
-                  ? `${selectedJob.probe.audioCodec} · ${selectedJob.probe.audioChannels ?? 2}ch`
-                  : 'None'}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Color / HDR</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 truncate">
-                {selectedJob.probe.colorSpace}
-              </div>
-            </div>
-            <div className="bg-[#161a23] border border-[#2a3242] rounded-lg px-3 py-2">
-              <div className="text-[#7d8aa2]">Subtitles</div>
-              <div className="font-mono font-medium text-[#e6edf5] mt-0.5 tabular-nums">
-                {selectedJob.probe.subtitleTracks.length > 0
-                  ? `${selectedJob.probe.subtitleTracks.length} track${
-                      selectedJob.probe.subtitleTracks.length > 1 ? 's' : ''
-                    }`
-                  : 'None'}
-              </div>
-            </div>
-          </div>
+          {/* Before vs After Summary Strip */}
+          {(() => {
+            const estOut = estimateOutputBytes(selectedJob);
+            const savingsPct = Math.round(
+              ((selectedJob.probe.fileSizeBytes - estOut) /
+                Math.max(selectedJob.probe.fileSizeBytes, 1)) *
+                100
+            );
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-11 gap-3 items-center bg-[#161a23] border border-[#2a3242] rounded-lg p-3.5 text-xs">
+                <div className="md:col-span-5 space-y-1">
+                  <div className="text-[#7d8aa2] font-medium">Original Source</div>
+                  <div className="font-mono text-sm font-semibold text-[#eef2f7] tabular-nums">
+                    {formatBytes(selectedJob.probe.fileSizeBytes)} ·{' '}
+                    {selectedJob.probe.container.toUpperCase()}
+                    {selectedJob.probe.width && selectedJob.probe.height
+                      ? ` · ${selectedJob.probe.width}×${selectedJob.probe.height}`
+                      : ''}
+                  </div>
+                  <div className="text-[#8d9ab0] truncate">
+                    {selectedJob.source.kind === 'url-stream'
+                      ? `${selectedJob.source.platformHint ?? 'Web Stream'} · ${selectedJob.source.url}`
+                      : `${selectedJob.probe.videoCodec ?? selectedJob.probe.audioCodec ?? selectedJob.probe.mediaKind} · ${
+                          selectedJob.probe.durationSec > 0
+                            ? formatDuration(selectedJob.probe.durationSec)
+                            : 'Static asset'
+                        }`}
+                  </div>
+                </div>
 
-          {/* Image / Document Quick Target Format Picker & Live Preview */}
+                <div className="md:col-span-1 flex justify-center">
+                  <ArrowRight className="w-4 h-4 text-[#60a5fa] rotate-90 md:rotate-0" />
+                </div>
+
+                <div className="md:col-span-5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#7d8aa2] font-medium">Estimated Output</span>
+                    <span
+                      className={`font-mono font-semibold tabular-nums ${
+                        savingsPct > 0
+                          ? 'text-[#4ade80]'
+                          : savingsPct < 0
+                          ? 'text-[#fbbf24]'
+                          : 'text-[#93c5fd]'
+                      }`}
+                    >
+                      {savingsPct > 0
+                        ? `-${savingsPct}% smaller`
+                        : savingsPct < 0
+                        ? `+${Math.abs(savingsPct)}% higher fidelity`
+                        : 'Same size'}
+                    </span>
+                  </div>
+                  <div className="font-mono text-sm font-semibold text-[#93c5fd] tabular-nums">
+                    {formatBytes(estOut)} · .{selectedJob.container.toUpperCase()}
+                    {selectedJob.video.maxHeight ? ` · Max ${selectedJob.video.maxHeight}p` : ''}
+                  </div>
+                  <div className="text-[#8d9ab0] truncate font-mono">
+                    {selectedJob.outputFilename}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Plain-English Quick Controls tailored to the active Novice Goal */}
+          {selectedJob.basePresetId === 'smart-size-compressor' && (
+            <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#2b3344] text-xs">
+              <span className="font-medium text-[#dce4f0]">Target Size Goal:</span>
+              <label className="inline-flex items-center gap-2 text-[#9aa7bc]">
+                <span>Max MB</span>
+                <input
+                  type="number"
+                  min={2}
+                  max={50000}
+                  aria-label="Novice Target File Size MB"
+                  value={selectedJob.compressor.targetSizeMb ?? 25}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      compressor: {
+                        ...d.compressor,
+                        enabled: true,
+                        mode: 'target-mb',
+                        targetSizeMb: Math.max(2, Number(e.target.value) || 2),
+                      },
+                    }))
+                  }
+                  className="w-20 px-2 py-1 rounded bg-[#161a23] border border-[#333d50] font-mono text-[#eef2f7] tabular-nums"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 text-[#9aa7bc]">
+                <span>Or shrink by {selectedJob.compressor.reductionPercent}%</span>
+                <input
+                  type="range"
+                  min={20}
+                  max={80}
+                  step={5}
+                  value={selectedJob.compressor.reductionPercent}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      compressor: {
+                        ...d.compressor,
+                        enabled: true,
+                        mode: 'percent-reduction',
+                        reductionPercent: Number(e.target.value),
+                      },
+                    }))
+                  }
+                  className="ntk-slider w-32"
+                />
+              </label>
+            </div>
+          )}
+
+          {selectedJob.basePresetId === 'gif-quick-clip' && (
+            <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#2b3344] text-xs">
+              <span className="font-medium text-[#dce4f0]">Quick Clip Range:</span>
+              <label className="inline-flex items-center gap-2 text-[#9aa7bc]">
+                <span>Start (s)</span>
+                <input
+                  type="number"
+                  min={0}
+                  value={selectedJob.edit.startSec}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      edit: {
+                        ...d.edit,
+                        trimEnabled: true,
+                        startSec: Math.max(0, Number(e.target.value) || 0),
+                      },
+                    }))
+                  }
+                  className="w-16 px-2 py-1 rounded bg-[#161a23] border border-[#333d50] font-mono text-[#eef2f7]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 text-[#9aa7bc]">
+                <span>End (s)</span>
+                <input
+                  type="number"
+                  min={1}
+                  value={selectedJob.edit.endSec ?? 8}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      edit: {
+                        ...d.edit,
+                        trimEnabled: true,
+                        endSec: Math.max(1, Number(e.target.value) || 8),
+                      },
+                    }))
+                  }
+                  className="w-16 px-2 py-1 rounded bg-[#161a23] border border-[#333d50] font-mono text-[#eef2f7]"
+                />
+              </label>
+              <label className="inline-flex items-center gap-2 text-[#9aa7bc]">
+                <span>Smoothness</span>
+                <select
+                  value={selectedJob.edit.gifFps}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      edit: { ...d.edit, gifFps: Number(e.target.value) },
+                    }))
+                  }
+                  className="px-2 py-1 rounded bg-[#161a23] border border-[#333d50] text-[#eef2f7]"
+                >
+                  <option value={10}>10 fps (Small)</option>
+                  <option value={15}>15 fps (Balanced)</option>
+                  <option value={24}>24 fps (Smooth)</option>
+                </select>
+              </label>
+            </div>
+          )}
+
+          {selectedJob.basePresetId === 'audio-extractor-voice' && (
+            <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-[#2b3344] text-xs text-[#cbd5e1]">
+              <span className="font-medium text-[#dce4f0]">Voice Cleanup:</span>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedJob.audio.enhance.noiseReduction}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      audio: {
+                        ...d.audio,
+                        enhance: { ...d.audio.enhance, noiseReduction: e.target.checked },
+                      },
+                    }))
+                  }
+                  className="accent-[#3b82f6]"
+                />
+                <span>Reduce Background Noise</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedJob.audio.enhance.vocalClarity}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      audio: {
+                        ...d.audio,
+                        enhance: { ...d.audio.enhance, vocalClarity: e.target.checked },
+                      },
+                    }))
+                  }
+                  className="accent-[#3b82f6]"
+                />
+                <span>Boost Speech Clarity</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedJob.audio.loudness.enabled}
+                  onChange={(e) =>
+                    onProEdit(selectedJob.id, (d) => ({
+                      ...d,
+                      audio: {
+                        ...d.audio,
+                        loudness: { ...d.audio.loudness, enabled: e.target.checked },
+                      },
+                    }))
+                  }
+                  className="accent-[#3b82f6]"
+                />
+                <span>Level Volume Automatically</span>
+              </label>
+            </div>
+          )}
+
+          {/* Image / Document / Subtitle Quick Format Picker & Live Preview */}
           {(selectedJob.probe.mediaKind === 'image' ||
             selectedJob.probe.mediaKind === 'document' ||
             selectedJob.probe.mediaKind === 'subtitle') && (
             <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#2b3344]">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs text-[#95a2b8]">Target Format:</span>
+                <span className="text-xs text-[#95a2b8]">Output Format:</span>
                 <div className="flex flex-wrap items-center gap-1">
                   {IMAGE_DOC_FORMATS.map((fmt) => (
                     <button
@@ -511,6 +787,7 @@ export function NoviceWorkspace({
               ))}
             </div>
           )}
+
           {/* Collapsible Live Job Logs Panel */}
           {showJobLogs && (
             <div className="rounded-lg bg-[#131720] border border-[#2c3547] p-3 space-y-1.5">
@@ -553,17 +830,15 @@ export function NoviceWorkspace({
         </section>
       )}
 
-      {/* Batch Conversion Queue Table (Matches Novice Screenshot Reference) */}
+      {/* Batch Conversion Queue Table */}
       <section aria-label="Batch Conversion Queue" className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold text-[#f1f5f9] tracking-tight">
-            Batch Conversion Queue
+            Unified Conversion &amp; Download Queue
           </h2>
           {jobs.length > 0 && (
             <span className="text-xs text-[#8c99b0] tabular-nums">
-              {batchSummary.activeCount > 0
-                ? `${batchSummary.activeCount} active · `
-                : ''}
+              {batchSummary.activeCount > 0 ? `${batchSummary.activeCount} active · ` : ''}
               {batchSummary.completedCount} of {jobs.length} completed
             </span>
           )}
@@ -573,11 +848,10 @@ export function NoviceWorkspace({
           {jobs.length === 0 ? (
             <div className="py-12 px-6 text-center space-y-3">
               <p className="text-sm font-medium text-[#dce4f0]">
-                No files in conversion queue
+                No local files or download URLs queued yet
               </p>
               <p className="text-xs text-[#8b98b0] max-w-md mx-auto">
-                Drag and drop video, audio, image, subtitle, or document files above, or select
-                files from your device to inspect metadata and start converting.
+                Drop local video, audio, image, subtitle, or document files above—or paste any media link into the URL Downloader to get started.
               </p>
               <button
                 type="button"
@@ -585,7 +859,7 @@ export function NoviceWorkspace({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#3b82f6] hover:bg-[#2563eb] text-white transition-colors cursor-pointer"
               >
                 <CloudUpload className="w-3.5 h-3.5" />
-                Add Files...
+                Add Local Files...
               </button>
             </div>
           ) : (
@@ -593,7 +867,7 @@ export function NoviceWorkspace({
               <table className="w-full text-left border-collapse min-w-[760px]">
                 <thead>
                   <tr className="border-b border-[#2d3648] bg-[#1c212c] text-xs font-medium text-[#9aa7bc]">
-                    <th className="py-3.5 px-5">Filename</th>
+                    <th className="py-3.5 px-5">Source &amp; Target</th>
                     <th className="py-3.5 px-4 w-[140px]">Status</th>
                     <th className="py-3.5 px-4 w-[240px]">Progress</th>
                     <th className="py-3.5 px-4 w-[190px]">Estimated Size</th>
@@ -611,6 +885,7 @@ export function NoviceWorkspace({
                     const issues = validateJobAst(job);
                     const hasErrors = issues.some((i) => i.severity === 'error');
                     const pct = Math.round(job.telemetry.progressPct);
+                    const presetMeta = PRESET_DEFINITIONS.find((p) => p.id === job.basePresetId);
 
                     return (
                       <tr
@@ -620,9 +895,14 @@ export function NoviceWorkspace({
                           isSelected ? 'bg-[#263044]/75' : 'hover:bg-[#252c3a]/60'
                         }`}
                       >
-                        {/* Filename + Input -> Target Summary */}
                         <td className="py-3.5 px-5">
                           <div className="flex items-center gap-2">
+                            {job.source.kind === 'url-stream' && (
+                              <CloudDownload
+                                className="w-3.5 h-3.5 text-[#22d3ee] shrink-0"
+                                aria-label="URL stream job"
+                              />
+                            )}
                             <span className="font-medium text-[#eef2f7] truncate max-w-[260px]">
                               {job.filename}
                             </span>
@@ -643,25 +923,23 @@ export function NoviceWorkspace({
                               </span>
                             )}
                           </div>
-                          <div className="text-xs text-[#8492aa] mt-0.5 font-mono truncate max-w-[340px]">
-                            {job.probe.container.toUpperCase()}
-                            {job.probe.height ? ` ${job.probe.height}p` : ''}
+                          <div className="text-xs text-[#8492aa] mt-0.5 truncate max-w-[360px]">
+                            {job.source.kind === 'url-stream'
+                              ? `${job.source.platformHint ?? 'URL'} · ${job.source.download?.preferredQuality ?? 'best'}`
+                              : `${job.probe.container.toUpperCase()}${job.probe.height ? ` ${job.probe.height}p` : ''}`}
                             {' -> '}
-                            {job.container.toUpperCase()}{' '}
-                            {job.video.codec !== 'none'
-                              ? job.video.codec
-                              : job.audio.codec !== 'none'
-                              ? `${job.audio.codec} ${job.audio.bitrateKbps}k`
-                              : `Q${job.imageDoc.quality}`}
+                            <span className="font-mono text-[#a7bbd8]">
+                              .{job.container.toUpperCase()}
+                            </span>
+                            {' · '}
+                            <span>{presetMeta?.name ?? job.basePresetId}</span>
                           </div>
                         </td>
 
-                        {/* Status Badge */}
                         <td className="py-3.5 px-4">
                           <StatusBadge status={job.status} />
                         </td>
 
-                        {/* Progress Bar + Live EWMA Speed / ETA */}
                         <td className="py-3.5 px-4">
                           <div className="space-y-1.5">
                             <div className="relative h-4 w-full rounded-full bg-[#30394b] overflow-hidden">
@@ -683,17 +961,21 @@ export function NoviceWorkspace({
                               <span className="truncate max-w-[130px]">
                                 {job.telemetry.activeStageLabel}
                               </span>
-                              {job.status === 'Processing' && job.telemetry.ewmaSpeedX > 0 && (
-                                <span className="text-[#86efac]">
-                                  {job.telemetry.ewmaSpeedX.toFixed(1)}x ·{' '}
-                                  {formatDuration(job.telemetry.etaSeconds)}
-                                </span>
-                              )}
+                              {job.status === 'Processing' &&
+                                (job.telemetry.downloadSpeedMbps ? (
+                                  <span className="text-[#67e8f9]">
+                                    {job.telemetry.downloadSpeedMbps} MB/s
+                                  </span>
+                                ) : job.telemetry.ewmaSpeedX > 0 ? (
+                                  <span className="text-[#86efac]">
+                                    {job.telemetry.ewmaSpeedX.toFixed(1)}x ·{' '}
+                                    {formatDuration(job.telemetry.etaSeconds)}
+                                  </span>
+                                ) : null)}
                             </div>
                           </div>
                         </td>
 
-                        {/* Estimated Size */}
                         <td className="py-3.5 px-4 font-mono text-xs tabular-nums">
                           {job.status === 'Processing' ? (
                             <div className="text-[#e6edf5]">
@@ -715,7 +997,6 @@ export function NoviceWorkspace({
                           </div>
                         </td>
 
-                        {/* Row Actions */}
                         <td
                           className="py-3.5 px-5 text-right"
                           onClick={(e) => e.stopPropagation()}
@@ -792,7 +1073,7 @@ export function NoviceWorkspace({
             </div>
           )}
 
-          {/* Queue Footer Bar matching Novice Screenshot */}
+          {/* Queue Footer Bar */}
           <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 bg-[#1b202b] border-t border-[#2d3648]">
             <div className="text-xs sm:text-sm text-[#a6b3c7] tabular-nums">
               <span className="font-medium text-[#e6edf5]">{jobs.length} items</span> queued.

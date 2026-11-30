@@ -93,7 +93,7 @@ export async function probeUploadedFile(file: File): Promise<MediaProbeMetadata>
       audioChannels: null,
       audioSampleRate: null,
       colorSpace: 'sRGB',
-      bitDepth: ext === 'png' ? 8 : 8,
+      bitDepth: 8,
       isHdr: false,
       hdrFormat: null,
       subtitleTracks: [],
@@ -136,7 +136,16 @@ export async function probeUploadedFile(file: File): Promise<MediaProbeMetadata>
       fileSizeBytes: file.size,
       durationSec: duration,
       videoCodec: null,
-      audioCodec: ext === 'wav' ? 'pcm_s16le' : ext === 'flac' ? 'flac' : ext === 'mp3' ? 'mp3' : 'aac',
+      audioCodec:
+        ext === 'wav'
+          ? 'pcm_s16le'
+          : ext === 'flac'
+          ? 'flac'
+          : ext === 'mp3'
+          ? 'mp3'
+          : ext === 'opus'
+          ? 'opus'
+          : 'aac',
       width: null,
       height: null,
       fps: null,
@@ -151,7 +160,6 @@ export async function probeUploadedFile(file: File): Promise<MediaProbeMetadata>
     };
   }
 
-  // Video
   const av = await readAvMetadata(file, 'video');
   const isProRaw = ext === 'braw' || ext === 'mov' || ext === 'mkv';
   const width = av?.width ?? (isProRaw ? 3840 : 1920);
@@ -165,7 +173,8 @@ export async function probeUploadedFile(file: File): Promise<MediaProbeMetadata>
     container: ext,
     fileSizeBytes: file.size,
     durationSec,
-    videoCodec: ext === 'webm' ? 'vp9' : ext === 'braw' ? 'braw_12bit' : ext === 'mov' ? 'hevc' : 'h264',
+    videoCodec:
+      ext === 'webm' ? 'vp9' : ext === 'braw' ? 'braw_12bit' : ext === 'mov' ? 'hevc' : 'h264',
     audioCodec: ext === 'webm' ? 'opus' : ext === 'mov' ? 'pcm_s24le' : 'aac',
     width,
     height,
@@ -179,6 +188,90 @@ export async function probeUploadedFile(file: File): Promise<MediaProbeMetadata>
     subtitleTracks: [],
     bitrateKbps,
   };
+}
+
+/**
+ * Converts subtitle text cleanly between SRT, WebVTT, and ASS formats in-browser.
+ */
+export function convertSubtitleText(
+  rawText: string,
+  targetFormat: 'srt' | 'vtt' | 'ass'
+): string {
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  const cues: Array<{ start: string; end: string; text: string }> = [];
+
+  // Parse SRT / VTT cues
+  const blocks = normalized
+    .replace(/^WEBVTT[^\n]*\n+/i, '')
+    .split(/\n{2,}/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const timeIdx = lines.findIndex((l) => l.includes('-->'));
+    if (timeIdx >= 0) {
+      const [rawStart, rawEnd] = lines[timeIdx].split('-->').map((s) => s.trim().split(/\s+/)[0]);
+      const text = lines.slice(timeIdx + 1).join('\n').trim();
+      if (rawStart && rawEnd && text) {
+        cues.push({
+          start: rawStart.replace(',', '.'),
+          end: rawEnd.replace(',', '.'),
+          text,
+        });
+      }
+    }
+  }
+
+  if (cues.length === 0) {
+    return normalized;
+  }
+
+  if (targetFormat === 'vtt') {
+    const body = cues.map((c) => `${c.start} --> ${c.end}\n${c.text}`).join('\n\n');
+    return `WEBVTT\n\n${body}\n`;
+  }
+
+  if (targetFormat === 'srt') {
+    return (
+      cues
+        .map(
+          (c, i) =>
+            `${i + 1}\n${c.start.replace('.', ',')} --> ${c.end.replace('.', ',')}\n${c.text}`
+        )
+        .join('\n\n') + '\n'
+    );
+  }
+
+  // ASS format
+  const toAssTime = (t: string) => {
+    const parts = t.split(':');
+    if (parts.length === 2) return `0:${parts[0]}:${parts[1].slice(0, 5)}`;
+    const h = Number(parts[0]) || 0;
+    const m = parts[1] ?? '00';
+    const s = (parts[2] ?? '00.00').slice(0, 5);
+    return `${h}:${m}:${s}`;
+  };
+
+  const assLines = cues.map(
+    (c) =>
+      `Dialogue: 0,${toAssTime(c.start)},${toAssTime(c.end)},Default,,0,0,0,,${c.text.replace(/\n/g, '\\N')}`
+  );
+  return [
+    '[Script Info]',
+    'ScriptType: v4.00+',
+    'PlayResX: 1920',
+    'PlayResY: 1080',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: Default,Arial,42,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,20,20,30,1',
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ...assLines,
+    '',
+  ].join('\n');
 }
 
 /**
@@ -197,7 +290,7 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
 
 /**
  * Performs real client-side conversion for browser-uploaded images and text/subtitle/markdown files,
- * or generates a ready-to-run FFmpeg + AST export bundle for video/audio jobs in Phase 1 Web.
+ * or generates a ready-to-run FFmpeg + yt-dlp export script for video/audio/URL jobs in Phase 1 Web.
  */
 export async function exportConvertedJob(
   job: ConversionJobState,
@@ -218,8 +311,10 @@ export async function exportConvertedJob(
         el.src = imgUrl;
       });
       const targetW = job.imageDoc.resizeWidth || img.naturalWidth;
-      const scale = targetW / img.naturalWidth;
-      const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
+      const targetH =
+        !job.imageDoc.maintainAspect && job.imageDoc.resizeHeight
+          ? job.imageDoc.resizeHeight
+          : Math.max(1, Math.round(img.naturalHeight * (targetW / img.naturalWidth)));
       const canvas = document.createElement('canvas');
       canvas.width = targetW;
       canvas.height = targetH;
@@ -245,11 +340,13 @@ export async function exportConvertedJob(
     }
   }
 
-  // Real text / markdown / subtitle transformation
+  // Real subtitle or document transformation
   if (rawFile && (job.probe.mediaKind === 'document' || job.probe.mediaKind === 'subtitle')) {
     const text = await rawFile.text();
     let converted = text;
-    if (job.container === 'txt') {
+    if (job.container === 'srt' || job.container === 'vtt' || job.container === 'ass') {
+      converted = convertSubtitleText(text, job.container);
+    } else if (job.container === 'txt') {
       converted = text.replace(/^#{1,6}\s+/gm, '').replace(/\*\*(.*?)\*\*/g, '$1');
     } else if (job.container === 'md') {
       converted = `# Converted Document: ${job.filename}\n\n${text}`;
@@ -259,12 +356,13 @@ export async function exportConvertedJob(
     return { filename: job.outputFilename, mode: 'native-text' };
   }
 
-  // Video / Audio / Sample asset: export executable shell script containing compiled FFmpeg command & AST metadata
+  // Video / Audio / URL stream: export executable shell script containing compiled yt-dlp + FFmpeg pipeline
   const cli = compileJobToCli(job);
   const scriptContent = [
     '#!/usr/bin/env bash',
     `# NTK Universal Converter — Phase 1 Web Export Script (AST schemaVersion ${job.schemaVersion})`,
     `# Job ID: ${job.id}`,
+    `# Source Kind: ${job.source.kind}${job.source.url ? ` (${job.source.url})` : ''}`,
     `# Source: ${job.filename} -> Target: ${job.outputFilename}`,
     `# Base Preset: ${job.basePresetId} (${job.presetStatus})`,
     'set -euo pipefail',

@@ -1,5 +1,6 @@
 import type { ConversionJobState, PresetId } from '../core/types';
 import {
+  CloudDownload,
   FileText,
   Film,
   Globe,
@@ -7,6 +8,7 @@ import {
   Image as ImageIcon,
   Minimize2,
   Play,
+  Scissors,
   Smartphone,
   Trophy,
 } from 'lucide-react';
@@ -33,40 +35,52 @@ export function NtkLogo({ className = 'w-7 h-7' }: { className?: string }) {
 
 export function PresetBadgeIcon({ presetId }: { presetId: PresetId }) {
   switch (presetId) {
-    case 'web-youtube':
+    case 'best-universal-video':
       return (
         <div className="w-10 h-10 rounded-lg bg-[#1d3557]/80 border border-[#3b82f6]/35 flex items-center justify-center shrink-0 text-[#60a5fa]">
           <Globe className="w-5 h-5" />
         </div>
       );
-    case 'whatsapp-phone':
-      return (
-        <div className="w-10 h-10 rounded-lg bg-[#173b2c]/80 border border-[#22c55e]/35 flex items-center justify-center shrink-0 text-[#4ade80]">
-          <Smartphone className="w-5 h-5" />
-        </div>
-      );
-    case 'smaller-size':
+    case 'smart-size-compressor':
       return (
         <div className="w-10 h-10 rounded-lg bg-[#3b3016]/80 border border-[#eab308]/35 flex items-center justify-center shrink-0 text-[#facc15]">
           <Minimize2 className="w-5 h-5" />
         </div>
       );
-    case 'high-quality-archive':
+    case 'fast-social-mobile':
+      return (
+        <div className="w-10 h-10 rounded-lg bg-[#173b2c]/80 border border-[#22c55e]/35 flex items-center justify-center shrink-0 text-[#4ade80]">
+          <Smartphone className="w-5 h-5" />
+        </div>
+      );
+    case 'lossless-archival-master':
       return (
         <div className="w-10 h-10 rounded-lg bg-[#3e2912]/80 border border-[#f59e0b]/35 flex items-center justify-center shrink-0 text-[#fbbf24]">
           <Trophy className="w-5 h-5" />
         </div>
       );
-    case 'audio-only-mp3':
+    case 'audio-extractor-voice':
       return (
         <div className="w-10 h-10 rounded-lg bg-[#272f40] border border-[#64748b]/40 flex items-center justify-center shrink-0 text-[#cbd5e1]">
           <Headphones className="w-5 h-5" />
         </div>
       );
-    case 'image-doc-convert':
+    case 'gif-quick-clip':
+      return (
+        <div className="w-10 h-10 rounded-lg bg-[#311f47]/80 border border-[#a855f7]/35 flex items-center justify-center shrink-0 text-[#c084fc]">
+          <Scissors className="w-5 h-5" />
+        </div>
+      );
+    case 'image-batch-convert':
       return (
         <div className="w-10 h-10 rounded-lg bg-[#163344]/80 border border-[#38bdf8]/35 flex items-center justify-center shrink-0 text-[#38bdf8]">
           <ImageIcon className="w-5 h-5" />
+        </div>
+      );
+    case 'url-media-downloader':
+      return (
+        <div className="w-10 h-10 rounded-lg bg-[#123640]/80 border border-[#06b6d4]/35 flex items-center justify-center shrink-0 text-[#22d3ee]">
+          <CloudDownload className="w-5 h-5" />
         </div>
       );
   }
@@ -86,13 +100,16 @@ export function MediaThumb({
     forest: 'from-[#1f3b31] via-[#1a2b29] to-[#10181b]',
     audio: 'from-[#283142] via-[#1d2432] to-[#141923]',
     document: 'from-[#1f3547] via-[#1a2838] to-[#121925]',
+    stream: 'from-[#123a46] via-[#192c3e] to-[#101824]',
   };
 
   return (
     <div
       className={`relative w-14 h-9 rounded-md overflow-hidden border border-[#364154] bg-gradient-to-br ${gradients[tone]} flex items-center justify-center shrink-0`}
     >
-      {mediaKind === 'video' && (
+      {tone === 'stream' ? (
+        <CloudDownload className="w-4 h-4 text-[#22d3ee]" />
+      ) : mediaKind === 'video' ? (
         <>
           <svg
             viewBox="0 0 56 36"
@@ -105,8 +122,7 @@ export function MediaThumb({
             <Play className="w-2.5 h-2.5 text-white fill-white ml-0.5" />
           </span>
         </>
-      )}
-      {mediaKind === 'audio' && (
+      ) : mediaKind === 'audio' ? (
         <div className="flex items-end gap-0.5 h-4" aria-hidden="true">
           <span className="w-0.5 h-2 bg-[#60a5fa] rounded-full" />
           <span className="w-0.5 h-4 bg-[#93c5fd] rounded-full" />
@@ -114,16 +130,13 @@ export function MediaThumb({
           <span className="w-0.5 h-4 bg-[#93c5fd] rounded-full" />
           <span className="w-0.5 h-2 bg-[#60a5fa] rounded-full" />
         </div>
-      )}
-      {mediaKind === 'image' && <ImageIcon className="w-4 h-4 text-[#7dd3fc]" />}
-      {(mediaKind === 'document' || mediaKind === 'subtitle') && (
+      ) : mediaKind === 'image' ? (
+        <ImageIcon className="w-4 h-4 text-[#7dd3fc]" />
+      ) : mediaKind === 'document' || mediaKind === 'subtitle' ? (
         <FileText className="w-4 h-4 text-[#93c5fd]" />
+      ) : (
+        <Film className="w-4 h-4 text-slate-300" />
       )}
-      {mediaKind !== 'video' &&
-        mediaKind !== 'audio' &&
-        mediaKind !== 'image' &&
-        mediaKind !== 'document' &&
-        mediaKind !== 'subtitle' && <Film className="w-4 h-4 text-slate-300" />}
     </div>
   );
 }

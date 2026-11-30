@@ -1,9 +1,95 @@
-import type { ConversionJobState, HwAccelMode, JobTelemetry } from './types';
+import type {
+  ConversionJobState,
+  CropAspectRatio,
+  HwAccelMode,
+  JobTelemetry,
+  WatermarkPosition,
+} from './types';
 
-function hwAccelFlags(mode: HwAccelMode): string[] {
+function getEffectiveDurationSec(job: ConversionJobState): number {
+  const base = Math.max(job.probe.durationSec, 1);
+  if (job.edit.trimEnabled && job.edit.endSec !== null && job.edit.endSec > job.edit.startSec) {
+    return Math.max(1, job.edit.endSec - job.edit.startSec);
+  }
+  if (job.edit.trimEnabled && job.edit.startSec > 0 && job.edit.startSec < base) {
+    return Math.max(1, base - job.edit.startSec);
+  }
+  return base;
+}
+
+/**
+ * Computes target video bitrate in kbps when Smart Size Compressor is active.
+ */
+export function computeCompressorVideoBitrateKbps(job: ConversionJobState): number | null {
+  if (!job.compressor.enabled || job.video.codec === 'none' || job.video.codec === 'copy') {
+    return null;
+  }
+  if (job.compressor.mode === 'quality') return null;
+
+  const duration = getEffectiveDurationSec(job);
+  const audioKbps =
+    job.audio.codec === 'none'
+      ? 0
+      : job.audio.codec === 'flac'
+      ? 950
+      : job.audio.bitrateKbps || 128;
+
+  let targetBytes = job.probe.fileSizeBytes * 0.5;
+  if (job.compressor.mode === 'target-mb' && job.compressor.targetSizeMb) {
+    targetBytes = job.compressor.targetSizeMb * 1024 * 1024;
+  } else if (job.compressor.mode === 'percent-reduction') {
+    const keepRatio = Math.max(0.1, Math.min(0.95, 1 - job.compressor.reductionPercent / 100));
+    targetBytes = job.probe.fileSizeBytes * keepRatio;
+  }
+
+  // Reserve 4% for container muxing overhead
+  const totalKbps = ((targetBytes * 0.96) * 8) / (duration * 1000);
+  return Math.max(250, Math.round(totalKbps - audioKbps));
+}
+
+function cropFilterForAspect(aspect: CropAspectRatio): string | null {
+  switch (aspect) {
+    case '16:9':
+      return "crop='min(iw,ih*16/9)':'min(ih,iw*9/16)'";
+    case '9:16':
+      return "crop='min(iw,ih*9/16)':'min(ih,iw*16/9)'";
+    case '1:1':
+      return "crop='min(iw,ih)':'min(iw,ih)'";
+    case '4:3':
+      return "crop='min(iw,ih*4/3)':'min(ih,iw*3/4)'";
+    case '4:5':
+      return "crop='min(iw,ih*4/5)':'min(ih,iw*5/4)'";
+    default:
+      return null;
+  }
+}
+
+function watermarkCoordinates(pos: WatermarkPosition, margin: number): { x: string; y: string } {
+  switch (pos) {
+    case 'top-left':
+      return { x: `${margin}`, y: `${margin}` };
+    case 'top-right':
+      return { x: `w-tw-${margin}`, y: `${margin}` };
+    case 'bottom-left':
+      return { x: `${margin}`, y: `h-th-${margin}` };
+    case 'center':
+      return { x: '(w-tw)/2', y: '(h-th)/2' };
+    case 'bottom-right':
+    default:
+      return { x: `w-tw-${margin}`, y: `h-th-${margin}` };
+  }
+}
+
+/**
+ * Hardware decode flags — avoids `-hwaccel_output_format cuda` when CPU `-vf`
+ * filters are present so FFmpeg transfers decoded frames cleanly instead of failing.
+ */
+function hwAccelFlags(mode: HwAccelMode, hasCpuVideoFilters: boolean): string[] {
   switch (mode) {
     case 'nvenc':
-      return ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'];
+      return hasCpuVideoFilters
+        ? ['-hwaccel', 'cuda']
+        : ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'];
     case 'qsv':
       return ['-hwaccel', 'qsv'];
     case 'amf':
@@ -20,16 +106,96 @@ function hwAccelFlags(mode: HwAccelMode): string[] {
 }
 
 /**
- * Compiles a ConversionJobState AST into a deterministic CLI pipeline string
- * (FFmpeg for audio/video or ntk-img/ntk-doc for image/document pipelines).
+ * Compiles the `yt-dlp` ingest step when `job.source.kind === 'url-stream'`.
+ */
+export function compileUrlDownloadStep(job: ConversionJobState): string | null {
+  if (job.source.kind !== 'url-stream' || !job.source.url || !job.source.download) {
+    return null;
+  }
+  const dl = job.source.download;
+  const args: string[] = ['yt-dlp'];
+
+  if (dl.mode === 'audio-only') {
+    args.push('-f', '"bestaudio/best"', '-x');
+  } else if (dl.mode === 'subtitles-only') {
+    args.push('--skip-download');
+  } else {
+    args.push('-f', `"${dl.formatSelector}"`);
+  }
+
+  if (dl.remuxWhenCompatible && dl.mode === 'video-audio') {
+    args.push('--remux-video', job.container);
+  }
+  if (dl.subtitleAction !== 'none' && dl.subtitleLangs.length > 0) {
+    args.push('--write-subs', '--sub-langs', `"${dl.subtitleLangs.join(',')}"`);
+    if (dl.subtitleAction === 'embed') {
+      args.push('--embed-subs');
+    }
+  }
+  if (dl.embedChapters) args.push('--embed-chapters');
+  if (dl.embedThumbnail) args.push('--embed-thumbnail');
+  if (dl.concurrentFragments > 1) {
+    args.push('-N', String(dl.concurrentFragments));
+  }
+  if (dl.rateLimitKbps && dl.rateLimitKbps > 0) {
+    args.push('--limit-rate', `${dl.rateLimitKbps}K`);
+  }
+  if (dl.cookiesFromBrowser && dl.cookiesFromBrowser !== 'none') {
+    args.push('--cookies-from-browser', dl.cookiesFromBrowser);
+  }
+  if (!job.source.isPlaylist) {
+    args.push('--no-playlist');
+  }
+  args.push('-o', `"${job.filename}"`, `"${job.source.url}"`);
+  return args.join(' ');
+}
+
+/**
+ * Compiles a ConversionJobState AST (`schemaVersion: "2.0.0"`) into an executable
+ * multi-step pipeline CLI string (yt-dlp + FFmpeg, two-pass loudnorm, GIF palettegen,
+ * or ntk-core image/document/subtitle command).
  */
 export function compileJobToCli(job: ConversionJobState): string {
-  const isImageOrDoc =
-    job.probe.mediaKind === 'image' ||
-    job.probe.mediaKind === 'document' ||
-    job.probe.mediaKind === 'subtitle';
+  const headerComments: string[] = [];
 
-  if (isImageOrDoc && job.video.codec === 'none') {
+  // Put DAG chunking metadata on its own comment line ABOVE the command (never inline before output!)
+  if (job.dag.chunkStrategy !== 'none') {
+    headerComments.push(
+      `# dag-chunks=${job.dag.chunkStrategy}:${job.dag.chunkDurationSec}s workers=${job.dag.maxParallelWorkers}`
+    );
+  }
+  const activeSmartHooks: string[] = [];
+  if (job.smartTools.watermarkCleanup) activeSmartHooks.push('watermark-cleanup');
+  if (job.smartTools.backgroundRemoval) activeSmartHooks.push('bg-remove');
+  if (job.smartTools.restorationColorize) activeSmartHooks.push('restore-colorize');
+  if (job.smartTools.sceneDetection) activeSmartHooks.push('scene-detect');
+  if (job.smartTools.aiUpscale !== 'none') activeSmartHooks.push(`ai-upscale=${job.smartTools.aiUpscale}`);
+  if (job.smartTools.autoTranscribe.enabled) {
+    activeSmartHooks.push(
+      `auto-transcribe=${job.smartTools.autoTranscribe.language}:${job.smartTools.autoTranscribe.outputFormat}`
+    );
+  }
+  if (job.smartTools.ttsVoice.enabled) {
+    activeSmartHooks.push(`tts=${job.smartTools.ttsVoice.voice}:${job.smartTools.ttsVoice.language}`);
+  }
+  if (job.smartTools.captureProfile.enabled && job.smartTools.captureProfile.source !== 'none') {
+    activeSmartHooks.push(
+      `capture=${job.smartTools.captureProfile.source}@${job.smartTools.captureProfile.fps}fps`
+    );
+  }
+  if (activeSmartHooks.length > 0) {
+    headerComments.push(`# phase2-smart-tools=${activeSmartHooks.join(',')}`);
+  }
+
+  const downloadCmd = compileUrlDownloadStep(job);
+
+  const isImageOrDocOrSub =
+    (job.probe.mediaKind === 'image' ||
+      job.probe.mediaKind === 'document' ||
+      job.probe.mediaKind === 'subtitle') &&
+    job.video.codec === 'none';
+
+  if (isImageOrDocOrSub) {
     const parts = [
       'ntk-core convert',
       `--input "${job.filename}"`,
@@ -38,86 +204,74 @@ export function compileJobToCli(job: ConversionJobState): string {
     ];
     if (job.imageDoc.stripMetadata) parts.push('--strip-meta');
     if (job.imageDoc.resizeWidth) parts.push(`--resize-w ${job.imageDoc.resizeWidth}`);
+    if (job.imageDoc.resizeHeight && !job.imageDoc.maintainAspect) {
+      parts.push(`--resize-h ${job.imageDoc.resizeHeight}`);
+    }
+    if (job.container === 'pdf') {
+      parts.push(`--pdf-page ${job.imageDoc.pdfPageSize}`);
+    }
     if (job.probe.mediaKind === 'document') {
       parts.push(`--doc-theme ${job.imageDoc.markdownTheme}`);
     }
     parts.push(`--output "${job.outputFilename}"`);
-    return parts.join(' ');
+    return [...headerComments, ...(downloadCmd ? [downloadCmd] : []), parts.join(' ')].join('\n');
   }
 
-  const args: string[] = ['ffmpeg', '-y'];
+  // If URL stream with remux-when-compatible and no re-encoding/editing filters needed
+  const hasFilters =
+    job.edit.trimEnabled ||
+    job.edit.cropAspect !== 'none' ||
+    job.edit.rotation !== 0 ||
+    job.edit.flipHorizontal ||
+    job.edit.flipVertical ||
+    job.watermark.enabled ||
+    job.video.toneMap.enabled ||
+    job.audio.loudness.enabled ||
+    job.audio.enhance.noiseReduction ||
+    job.audio.enhance.vocalClarity ||
+    job.subtitles.mode === 'burn-in' ||
+    job.video.customFilterChain.trim().length > 0;
 
-  // Hardware acceleration flags (only when video encoding is active)
+  if (
+    downloadCmd &&
+    job.source.download?.remuxWhenCompatible &&
+    job.source.download.mode === 'subtitles-only'
+  ) {
+    return [...headerComments, downloadCmd].join('\n');
+  }
+
+  // Build CPU video filter graph first so hwaccel knows whether CPU filters are active
+  const vfParts: string[] = [];
+
   if (job.video.codec !== 'none' && job.video.codec !== 'copy') {
-    args.push(...hwAccelFlags(job.video.hwAccel));
-  }
+    if (job.edit.cropBox && job.edit.cropBox.width > 0 && job.edit.cropBox.height > 0) {
+      const { width, height, x, y } = job.edit.cropBox;
+      vfParts.push(`crop=${width}:${height}:${x}:${y}`);
+    } else {
+      const cropExpr = cropFilterForAspect(job.edit.cropAspect);
+      if (cropExpr) vfParts.push(cropExpr);
+    }
 
-  args.push('-i', `"${job.filename}"`);
+    if (job.edit.rotation === 90) vfParts.push('transpose=1');
+    else if (job.edit.rotation === 180) vfParts.push('transpose=1,transpose=1');
+    else if (job.edit.rotation === 270) vfParts.push('transpose=2');
+    if (job.edit.flipHorizontal) vfParts.push('hflip');
+    if (job.edit.flipVertical) vfParts.push('vflip');
+    if (job.edit.playbackSpeed && job.edit.playbackSpeed !== 1) {
+      vfParts.push(`setpts=${(1 / job.edit.playbackSpeed).toFixed(3)}*PTS`);
+    }
 
-  // Video branch
-  if (job.video.codec === 'none') {
-    args.push('-vn');
-  } else {
-    args.push('-c:v', job.video.codec);
-
-    if (job.video.codec !== 'copy') {
-      if (job.video.rateControl === 'crf') {
-        if (job.video.codec === 'libvpx-vp9') {
-          args.push('-b:v', '0', '-crf', String(job.video.qualityValue));
-        } else {
-          args.push('-crf', String(job.video.qualityValue));
-        }
-      } else if (job.video.rateControl === 'cq') {
-        args.push('-rc', 'vbr', '-cq', String(job.video.qualityValue));
-      } else if (job.video.rateControl === 'vbr') {
-        args.push(
-          '-b:v',
-          `${job.video.bitrateKbps}k`,
-          '-maxrate',
-          `${Math.round(job.video.bitrateKbps * 1.35)}k`,
-          '-bufsize',
-          `${Math.round(job.video.bitrateKbps * 2)}k`
-        );
-      } else if (job.video.rateControl === 'cbr') {
-        args.push(
-          '-b:v',
-          `${job.video.bitrateKbps}k`,
-          '-minrate',
-          `${job.video.bitrateKbps}k`,
-          '-maxrate',
-          `${job.video.bitrateKbps}k`,
-          '-bufsize',
-          `${job.video.bitrateKbps}k`
-        );
-      }
-
-      if (job.video.codec === 'libvpx-vp9') {
-        args.push('-cpu-used', '2', '-row-mt', '1');
-      } else if (job.video.codec === 'libsvtav1') {
-        const av1Preset = job.video.encoderPreset.startsWith('p') ? '6' : '5';
-        args.push('-preset', av1Preset);
-      } else if (job.video.encoderPreset && job.video.codec !== 'prores_ks') {
-        const isNvencCodec = job.video.codec === 'h264_nvenc' || job.video.codec === 'hevc_nvenc';
-        const effectivePreset =
-          !isNvencCodec && job.video.encoderPreset.startsWith('p')
-            ? job.video.encoderPreset === 'p7'
-              ? 'slow'
-              : 'medium'
-            : job.video.encoderPreset;
-        args.push('-preset', effectivePreset);
-      }
-
-      if (job.video.fps) {
-        args.push('-r', String(job.video.fps));
-      }
-
-      // Build -vf filter graph
-      const vfParts: string[] = [];
+    if (job.container === 'gif') {
+      vfParts.push(
+        `fps=${job.edit.gifFps},scale=${job.edit.gifWidth}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse`
+      );
+    } else {
       if (job.video.maxWidth && job.video.maxHeight) {
         vfParts.push(
           `scale='min(${job.video.maxWidth},iw)':'min(${job.video.maxHeight},ih)':force_original_aspect_ratio=decrease`
         );
       }
+
       if (job.video.toneMap.enabled) {
         if (job.video.toneMap.algorithm === 'libplacebo') {
           vfParts.push(
@@ -131,6 +285,20 @@ export function compileJobToCli(job: ConversionJobState): string {
           vfParts.push('zscale=t=linear,tonemap=hable,zscale=m=bt709');
         }
       }
+
+      if (job.watermark.enabled) {
+        const coords = watermarkCoordinates(job.watermark.position, job.watermark.marginPx);
+        if (job.watermark.kind === 'text') {
+          const escapedText = (job.watermark.text || 'NTK').replace(/[':]/g, '\\$&');
+          vfParts.push(
+            `drawtext=text='${escapedText}':x=${coords.x}:y=${coords.y}:fontsize=24:fontcolor=white@${job.watermark.opacity.toFixed(2)}`
+          );
+        } else {
+          const wmFile = job.watermark.imagePath.trim() || 'watermark.png';
+          vfParts.push(`movie='${wmFile}'[wm];[in][wm]overlay=${coords.x}:${coords.y}`);
+        }
+      }
+
       vfParts.push(`format=${job.video.pixelFormat}`);
 
       if (job.subtitles.mode === 'burn-in') {
@@ -138,15 +306,10 @@ export function compileJobToCli(job: ConversionJobState): string {
         vfParts.push(`subtitles='${subSrc}'`);
       }
 
-      // Append DAG custom filter nodes
+      // Append custom DAG filter nodes
+      const builtInOps = new Set(['tonemap', 'subtitles', 'edit-geometry', 'watermark']);
       for (const node of job.dag.nodes) {
-        if (
-          node.kind === 'filter' &&
-          node.enabled &&
-          node.filterOp &&
-          node.filterOp !== 'tonemap' &&
-          node.filterOp !== 'subtitles'
-        ) {
+        if (node.kind === 'filter' && node.enabled && node.filterOp && !builtInOps.has(node.filterOp)) {
           vfParts.push(node.filterOp);
         }
       }
@@ -154,67 +317,341 @@ export function compileJobToCli(job: ConversionJobState): string {
       if (job.video.customFilterChain.trim()) {
         vfParts.push(job.video.customFilterChain.trim());
       }
+    }
+  }
 
-      if (vfParts.length > 0) {
-        args.push('-vf', `"${vfParts.join(',')}"`);
+  const hasCpuVideoFilters = vfParts.length > 0;
+
+  // Build audio filter chain (noise reduction, vocal clarity/isolation, loudness)
+  const baseAfParts: string[] = [];
+  if (job.audio.codec !== 'none' && job.audio.codec !== 'copy') {
+    if (job.audio.enhance.noiseReduction) {
+      baseAfParts.push(`afftdn=nf=${job.audio.enhance.noiseFloorDb}`);
+    }
+    if (job.audio.enhance.vocalIsolation) {
+      baseAfParts.push('highpass=f=120,lowpass=f=3800,afftdn=nf=-30');
+    }
+    if (job.audio.enhance.vocalClarity) {
+      baseAfParts.push('highpass=f=80,equalizer=f=3000:t=q:w=1.2:g=3.5');
+    }
+    if (job.audio.enhance.deEsser) {
+      baseAfParts.push('deesser=i=0.4:m=0.5:f=0.5:s=o');
+    }
+    if (job.edit.playbackSpeed && job.edit.playbackSpeed !== 1) {
+      const clampedTempo = Math.max(0.5, Math.min(2.0, job.edit.playbackSpeed));
+      baseAfParts.push(`atempo=${clampedTempo.toFixed(2)}`);
+    }
+  }
+
+  const hasCoverAudioToVideo =
+    job.audio.enhance.coverImagePath.trim().length > 0 &&
+    job.probe.mediaKind === 'audio' &&
+    job.video.codec !== 'none';
+
+  const buildMainFfmpeg = (loudnormPass2Args?: string, videoPass?: 1 | 2): string => {
+    const args: string[] = ['ffmpeg', '-y'];
+
+    if (
+      job.video.codec !== 'none' &&
+      job.video.codec !== 'copy' &&
+      job.container !== 'gif' &&
+      !hasCoverAudioToVideo
+    ) {
+      args.push(...hwAccelFlags(job.video.hwAccel, hasCpuVideoFilters));
+    }
+
+    if (job.edit.trimEnabled && job.edit.startSec > 0) {
+      args.push('-ss', String(job.edit.startSec));
+    }
+    if (job.edit.trimEnabled && job.edit.endSec !== null && job.edit.endSec > job.edit.startSec) {
+      args.push('-to', String(job.edit.endSec));
+    }
+
+    if (hasCoverAudioToVideo) {
+      args.push('-loop', '1', '-i', `"${job.audio.enhance.coverImagePath.trim()}"`);
+    }
+
+    args.push('-i', `"${job.filename}"`);
+
+    // External subtitle tracks for soft-muxing
+    const externalSubTracks =
+      job.subtitles.mode === 'soft-mux' ? job.subtitles.externalTracks : [];
+    for (const track of externalSubTracks) {
+      if (track.path.trim()) {
+        args.push('-i', `"${track.path.trim()}"`);
       }
     }
+
+    // Video flags
+    if (job.video.codec === 'none') {
+      args.push('-vn');
+    } else if (job.container === 'gif') {
+      args.push('-vf', `"${vfParts.join(',')}"`);
+      args.push('-loop', job.edit.gifLoop ? '0' : '-1');
+    } else {
+      args.push('-c:v', job.video.codec);
+
+      if (job.video.codec !== 'copy') {
+        const compBitrate = computeCompressorVideoBitrateKbps(job);
+        if (compBitrate !== null) {
+          args.push(
+            '-b:v',
+            `${compBitrate}k`,
+            '-maxrate',
+            `${Math.round(compBitrate * 1.35)}k`,
+            '-bufsize',
+            `${Math.round(compBitrate * 2)}k`
+          );
+          if (videoPass) {
+            args.push('-pass', String(videoPass));
+          }
+        } else if (job.video.rateControl === 'crf') {
+          if (job.video.codec === 'libvpx-vp9') {
+            args.push('-b:v', '0', '-crf', String(job.video.qualityValue));
+          } else {
+            args.push('-crf', String(job.video.qualityValue));
+          }
+        } else if (job.video.rateControl === 'cq') {
+          args.push('-rc', 'vbr', '-cq', String(job.video.qualityValue));
+        } else if (job.video.rateControl === 'vbr') {
+          args.push(
+            '-b:v',
+            `${job.video.bitrateKbps}k`,
+            '-maxrate',
+            `${Math.round(job.video.bitrateKbps * 1.35)}k`,
+            '-bufsize',
+            `${Math.round(job.video.bitrateKbps * 2)}k`
+          );
+        } else if (job.video.rateControl === 'cbr') {
+          args.push(
+            '-b:v',
+            `${job.video.bitrateKbps}k`,
+            '-minrate',
+            `${job.video.bitrateKbps}k`,
+            '-maxrate',
+            `${job.video.bitrateKbps}k`,
+            '-bufsize',
+            `${job.video.bitrateKbps}k`
+          );
+        }
+
+        if (job.video.codec === 'libvpx-vp9') {
+          args.push('-cpu-used', '2', '-row-mt', '1');
+        } else if (job.video.codec === 'libsvtav1') {
+          const av1Preset = job.video.encoderPreset.startsWith('p') ? '6' : '5';
+          args.push('-preset', av1Preset);
+        } else if (job.video.encoderPreset && job.video.codec !== 'prores_ks') {
+          const isNvencCodec = job.video.codec === 'h264_nvenc' || job.video.codec === 'hevc_nvenc';
+          const effectivePreset =
+            !isNvencCodec && job.video.encoderPreset.startsWith('p')
+              ? job.video.encoderPreset === 'p7'
+                ? 'slow'
+                : 'medium'
+              : job.video.encoderPreset;
+          args.push('-preset', effectivePreset);
+        }
+
+        if (job.compressor.enabled && job.compressor.vfr) {
+          args.push('-fps_mode', 'vfr');
+        } else if (job.video.fps) {
+          args.push('-r', String(job.video.fps));
+        }
+
+        if (vfParts.length > 0) {
+          args.push('-vf', `"${vfParts.join(',')}"`);
+        }
+
+        if (hasCoverAudioToVideo) {
+          args.push('-tune', 'stillimage', '-shortest');
+        }
+      }
+    }
+
+    // Video Pass 1 outputs to /dev/null without audio
+    if (videoPass === 1) {
+      args.push('-an', '-f', 'null', '-');
+      return args.join(' ');
+    }
+
+    // Audio flags
+    if (job.audio.codec === 'none' || job.container === 'gif') {
+      args.push('-an');
+    } else {
+      args.push('-c:a', job.audio.codec);
+      if (job.audio.codec !== 'copy' && job.audio.codec !== 'flac' && job.audio.codec !== 'pcm_s16le') {
+        args.push('-b:a', `${job.audio.bitrateKbps}k`);
+      }
+      if (job.audio.channels) {
+        args.push('-ac', String(job.audio.channels));
+      }
+      if (job.audio.sampleRate) {
+        args.push('-ar', String(job.audio.sampleRate));
+      }
+
+      const afAll = [...baseAfParts];
+      if (loudnormPass2Args) {
+        afAll.push(loudnormPass2Args);
+      } else if (job.audio.loudness.enabled) {
+        const { targetI, targetTP, lra } = job.audio.loudness;
+        afAll.push(`loudnorm=I=${targetI}:TP=${targetTP}:LRA=${lra}`);
+      }
+      if (afAll.length > 0) {
+        args.push('-af', `"${afAll.join(',')}"`);
+      }
+    }
+
+    // Subtitle sidecar / soft-mux flags
+    if (job.subtitles.mode === 'sidecar-srt') {
+      args.push('-map', '0:s:0?', '-c:s', 'srt');
+    } else if (job.subtitles.mode === 'sidecar-vtt') {
+      args.push('-map', '0:s:0?', '-c:s', 'webvtt');
+    } else if (job.subtitles.mode === 'sidecar-ass') {
+      args.push('-map', '0:s:0?', '-c:s', 'ass');
+    } else if (job.subtitles.mode === 'soft-mux' && job.container !== 'gif') {
+      const subCodec = job.container === 'mp4' ? 'mov_text' : 'srt';
+      args.push('-map', '0');
+      const extTracks = job.subtitles.externalTracks.filter((t) => t.path.trim().length > 0);
+      extTracks.forEach((track, i) => {
+        const inputIdx = (hasCoverAudioToVideo ? 2 : 1) + i;
+        args.push('-map', `${inputIdx}:0`, `-metadata:s:s:${i}`, `language=${track.language}`);
+      });
+      args.push('-c:s', subCodec);
+    }
+
+    if (job.edit.metadata.stripAll) {
+      args.push('-map_metadata', '-1');
+    } else {
+      if (job.edit.metadata.title.trim()) {
+        args.push('-metadata', `title="${job.edit.metadata.title.trim()}"`);
+      }
+      if (job.edit.metadata.artist.trim()) {
+        args.push('-metadata', `artist="${job.edit.metadata.artist.trim()}"`);
+      }
+      if (job.edit.metadata.album.trim()) {
+        args.push('-metadata', `album="${job.edit.metadata.album.trim()}"`);
+      }
+    }
+
+    if (job.container === 'mp4' && job.video.faststart) {
+      args.push('-movflags', '+faststart');
+    }
+
+    args.push(`"${job.outputFilename}"`);
+    return args.join(' ');
+  };
+
+  const lines: string[] = [...headerComments];
+  if (downloadCmd) {
+    lines.push('# Step 1: Download remote stream');
+    lines.push(downloadCmd);
+    if (job.source.download?.remuxWhenCompatible && !hasFilters) {
+      lines.push('# Remux-when-compatible enabled: skipping transcode if stream already matches target');
+      return lines.join('\n');
+    }
   }
 
-  // Audio branch
-  if (job.audio.codec === 'none') {
-    args.push('-an');
-  } else {
-    args.push('-c:a', job.audio.codec);
-    if (job.audio.codec !== 'copy' && job.audio.codec !== 'flac' && job.audio.codec !== 'pcm_s16le') {
-      args.push('-b:a', `${job.audio.bitrateKbps}k`);
-    }
-    if (job.audio.channels) {
-      args.push('-ac', String(job.audio.channels));
-    }
-    if (job.audio.sampleRate) {
-      args.push('-ar', String(job.audio.sampleRate));
-    }
-    if (job.audio.loudness.enabled) {
-      const { targetI, targetTP, lra, twoPass } = job.audio.loudness;
-      const passFlag = twoPass ? ':linear=true:print_format=json' : '';
-      args.push('-af', `"loudnorm=I=${targetI}:TP=${targetTP}:LRA=${lra}${passFlag}"`);
+  // Optional Lossless Cut / Join pipeline steps
+  if (
+    job.edit.losslessCutJoin.enabled &&
+    (job.edit.losslessCutJoin.segments.length > 0 ||
+      job.edit.losslessCutJoin.mergeInputPaths.length > 0)
+  ) {
+    lines.push('# Lossless Cut & Join Pre-Step (stream copy concat)');
+    job.edit.losslessCutJoin.segments.forEach((seg, idx) => {
+      lines.push(
+        `ffmpeg -y -ss ${seg.startSec} -to ${seg.endSec} -i "${job.filename}" -c copy "seg_${idx + 1}.${job.container}"`
+      );
+    });
+    if (job.edit.losslessCutJoin.mergeInputPaths.length > 0) {
+      const inputs = [
+        job.filename,
+        ...job.edit.losslessCutJoin.mergeInputPaths.filter((p) => p.trim().length > 0),
+      ]
+        .map((p) => `file '${p}'`)
+        .join('\\n');
+      lines.push(`printf "${inputs}\\n" > ntk_concat.txt`);
+      lines.push(`ffmpeg -y -f concat -safe 0 -i ntk_concat.txt -c copy "${job.outputFilename}"`);
     }
   }
 
-  // Sidecar subtitle export note
-  if (job.subtitles.mode === 'sidecar-srt') {
-    args.push('-map', '0:s:0?', '-c:s', 'srt');
-  } else if (job.subtitles.mode === 'sidecar-vtt') {
-    args.push('-map', '0:s:0?', '-c:s', 'webvtt');
-  }
+  const useTwoPassLoudnorm =
+    job.audio.codec !== 'none' &&
+    job.container !== 'gif' &&
+    job.audio.loudness.enabled &&
+    job.audio.loudness.twoPass;
 
-  // Container muxing flags
-  if (job.container === 'mp4' && job.video.faststart) {
-    args.push('-movflags', '+faststart');
-  }
+  const useTwoPassCompressor =
+    job.compressor.enabled &&
+    job.compressor.twoPass &&
+    computeCompressorVideoBitrateKbps(job) !== null &&
+    job.video.codec !== 'none' &&
+    job.video.codec !== 'copy' &&
+    job.container !== 'gif';
 
-  // Chunking / DAG parallelization hint
-  if (job.dag.chunkStrategy !== 'none') {
-    args.push(
-      '#',
-      `dag-chunks=${job.dag.chunkStrategy}:${job.dag.chunkDurationSec}s`,
-      `workers=${job.dag.maxParallelWorkers}`
+  if (useTwoPassLoudnorm) {
+    const { targetI, targetTP, lra } = job.audio.loudness;
+    const preAf = baseAfParts.length > 0 ? `${baseAfParts.join(',')},` : '';
+    lines.push('# Pass 1: Measure EBU R128 integrated loudness & true peak');
+    lines.push(
+      `LOUDNORM_JSON=$(ffmpeg -y -i "${job.filename}" -vn -af "${preAf}loudnorm=I=${targetI}:TP=${targetTP}:LRA=${lra}:print_format=json" -f null - 2>&1 | sed -n '/^{/,/^}/p')`
     );
+    lines.push(
+      'MEASURED_I=$(printf "%s" "$LOUDNORM_JSON" | grep -oE \'"input_i"\\s*:\\s*"[^"]+"\' | cut -d\'"\' -f4)'
+    );
+    lines.push(
+      'MEASURED_TP=$(printf "%s" "$LOUDNORM_JSON" | grep -oE \'"input_tp"\\s*:\\s*"[^"]+"\' | cut -d\'"\' -f4)'
+    );
+    lines.push(
+      'MEASURED_LRA=$(printf "%s" "$LOUDNORM_JSON" | grep -oE \'"input_lra"\\s*:\\s*"[^"]+"\' | cut -d\'"\' -f4)'
+    );
+    lines.push(
+      'MEASURED_THRESH=$(printf "%s" "$LOUDNORM_JSON" | grep -oE \'"input_thresh"\\s*:\\s*"[^"]+"\' | cut -d\'"\' -f4)'
+    );
+    lines.push(
+      'TARGET_OFFSET=$(printf "%s" "$LOUDNORM_JSON" | grep -oE \'"target_offset"\\s*:\\s*"[^"]+"\' | cut -d\'"\' -f4)'
+    );
+
+    const pass2Loudnorm = `loudnorm=I=${targetI}:TP=${targetTP}:LRA=${lra}:measured_I=$MEASURED_I:measured_TP=$MEASURED_TP:measured_LRA=$MEASURED_LRA:measured_thresh=$MEASURED_THRESH:offset=$TARGET_OFFSET:linear=true`;
+
+    if (useTwoPassCompressor) {
+      lines.push('# Video Pass 1 (Target Size Rate Control)');
+      lines.push(buildMainFfmpeg(undefined, 1));
+      lines.push('# Pass 2: Linear Loudness + Target Size Encode');
+      lines.push(buildMainFfmpeg(pass2Loudnorm, 2));
+    } else {
+      lines.push('# Pass 2: Apply linear EBU R128 loudness normalization');
+      lines.push(buildMainFfmpeg(pass2Loudnorm));
+    }
+  } else if (useTwoPassCompressor) {
+    lines.push('# Pass 1: Analyze motion & bit distribution for target file size');
+    lines.push(buildMainFfmpeg(undefined, 1));
+    lines.push('# Pass 2: Final constrained target-size encode');
+    lines.push(buildMainFfmpeg(undefined, 2));
+  } else {
+    lines.push(buildMainFfmpeg());
   }
 
-  args.push(`"${job.outputFilename}"`);
-  return args.join(' ');
+  return lines.join('\n');
 }
 
 /**
- * Estimates output file size in bytes from the AST and source probe metadata.
+ * Estimates output file size in bytes from the v2.0.0 AST and source probe metadata.
  */
 export function estimateOutputBytes(job: ConversionJobState): number {
+  if (job.probe.mediaKind === 'document' || job.probe.mediaKind === 'subtitle') {
+    const rawBytes = Math.max(job.probe.fileSizeBytes, 16);
+    const ratio = job.container === 'pdf' ? 1.85 : 0.95;
+    return Math.max(16, Math.round(rawBytes * ratio));
+  }
+
   const srcBytes = Math.max(job.probe.fileSizeBytes, 1024);
 
   if (job.probe.mediaKind === 'image') {
     const qualityFactor = Math.max(0.12, job.imageDoc.quality / 100);
+    const resizeFactor =
+      job.imageDoc.resizeWidth && job.probe.width
+        ? Math.min(1, Math.pow(job.imageDoc.resizeWidth / job.probe.width, 2))
+        : 1;
     const fmtRatio: Record<string, number> = {
       avif: 0.22,
       webp: 0.34,
@@ -222,17 +659,31 @@ export function estimateOutputBytes(job: ConversionJobState): number {
       png: 0.92,
       gif: 0.65,
       svg: 0.18,
+      pdf: 1.05,
     };
-    const ratio = (fmtRatio[job.container] ?? 0.5) * qualityFactor;
+    const ratio = (fmtRatio[job.container] ?? 0.5) * qualityFactor * resizeFactor;
     return Math.max(2048, Math.round(srcBytes * ratio));
   }
 
-  if (job.probe.mediaKind === 'document' || job.probe.mediaKind === 'subtitle') {
-    const ratio = job.container === 'pdf' ? 1.85 : 0.9;
-    return Math.max(1024, Math.round(srcBytes * ratio));
+  const duration = getEffectiveDurationSec(job);
+
+  // GIF estimate from width * fps * duration
+  if (job.container === 'gif') {
+    const bytesPerSec = (job.edit.gifWidth / 480) * (job.edit.gifFps / 15) * 420_000;
+    return Math.max(16_384, Math.round(bytesPerSec * duration));
   }
 
-  const duration = Math.max(job.probe.durationSec, 1);
+  // Smart Size Compressor override
+  if (job.compressor.enabled && job.video.codec !== 'none' && job.video.codec !== 'copy') {
+    if (job.compressor.mode === 'target-mb' && job.compressor.targetSizeMb) {
+      return Math.max(65_536, Math.round(job.compressor.targetSizeMb * 1024 * 1024));
+    }
+    if (job.compressor.mode === 'percent-reduction') {
+      const keepRatio = Math.max(0.1, Math.min(0.95, 1 - job.compressor.reductionPercent / 100));
+      const trimRatio = Math.min(1, duration / Math.max(job.probe.durationSec, 1));
+      return Math.max(65_536, Math.round(srcBytes * keepRatio * trimRatio));
+    }
+  }
 
   // Audio bitrate contribution
   const audioKbps =
@@ -247,12 +698,12 @@ export function estimateOutputBytes(job: ConversionJobState): number {
   // Video bitrate contribution
   let videoKbps = 0;
   if (job.video.codec === 'copy') {
-    return srcBytes;
+    const trimRatio = Math.min(1, duration / Math.max(job.probe.durationSec, 1));
+    return Math.max(8192, Math.round(srcBytes * trimRatio));
   } else if (job.video.codec !== 'none') {
     if (job.video.rateControl === 'vbr' || job.video.rateControl === 'cbr') {
       videoKbps = job.video.bitrateKbps;
     } else {
-      // Estimate bitrate from resolution, codec efficiency, and CRF/CQ
       const effW = Math.min(job.probe.width ?? 1920, job.video.maxWidth ?? 3840);
       const effH = Math.min(job.probe.height ?? 1080, job.video.maxHeight ?? 2160);
       const pixelRatio = (effW * effH) / (1920 * 1080);
@@ -268,9 +719,11 @@ export function estimateOutputBytes(job: ConversionJobState): number {
           ? 14.0
           : 1.0;
 
-      // CRF 20 baseline ~ 8500 kbps for 1080p30 H.264; every +6 CRF halves bitrate
       const crfFactor = Math.pow(2, (20 - job.video.qualityValue) / 6);
-      videoKbps = Math.max(350, 8500 * pixelRatio * Math.sqrt(fpsRatio) * codecEfficiency * crfFactor);
+      videoKbps = Math.max(
+        350,
+        8500 * pixelRatio * Math.sqrt(fpsRatio) * codecEfficiency * crfFactor
+      );
     }
   }
 
@@ -300,7 +753,9 @@ export function updateEwmaMetrics(
   const remainingFraction = Math.max(0, (100 - clampedPct) / 100);
   const effectiveDuration = Math.max(durationSec, 8);
   const etaSeconds =
-    clampedPct >= 100 ? 0 : Math.max(1, Math.round((effectiveDuration * remainingFraction) / ewmaSpeedX));
+    clampedPct >= 100
+      ? 0
+      : Math.max(1, Math.round((effectiveDuration * remainingFraction) / ewmaSpeedX));
 
   return {
     ...prev,
@@ -336,20 +791,20 @@ export function formatDuration(seconds: number | null): string {
 
 /**
  * Generates an idiomatic Phase 2 Rust (`serde` + `ntk-core`) specification
- * matching the canonical ConversionJobState AST schemaVersion 1.0.0.
+ * aligned 1:1 with the canonical ConversionJobState AST schemaVersion 2.0.0.
  */
 export function generateRustSpec(jobs: ConversionJobState[], targetOs: string): string {
   const leadJob = jobs[0];
   const leadJson = leadJob ? JSON.stringify(leadJob.id) : '"none"';
   return `//! NTK Universal Converter — Phase 2 Native Rust Specification
-//! Generated from Phase 1 Web Workbench (schemaVersion = "1.0.0")
+//! Generated from Phase 1 Web Workbench (schemaVersion = "2.0.0")
 //! Target Platform Profile: ${targetOs}
-//! Crates: ntk-core, serde, tokio, thiserror
+//! Crates: ntk-core, ntk-ingest, serde, tokio, thiserror
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const AST_SCHEMA_VERSION: &str = "1.0.0";
+pub const AST_SCHEMA_VERSION: &str = "2.0.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -360,26 +815,34 @@ pub struct ConversionJobState {
     pub source_path: PathBuf,
     pub output_filename: String,
     pub destination_dir: PathBuf,
+    pub source: SourceSpec,
+    pub probe: MediaProbeMetadata,
     pub base_preset_id: PresetId,
     pub preset_status: PresetStatus,
     pub customized_branches: Vec<String>,
     pub container: ContainerFormat,
     pub video: VideoEncodingSpec,
+    pub compressor: CompressorSpec,
+    pub edit: TrimCropRotateSpec,
+    pub watermark: WatermarkSpec,
     pub audio: AudioEncodingSpec,
-    pub subtitles: SubtitleSpec,
+    pub subtitles: SubtitleOpsSpec,
+    pub image_doc: ImageBatchSpec,
+    pub smart_tools: SmartToolSpec,
     pub dag: DagExecutionSpec,
-    pub probe: MediaProbeMetadata,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum PresetId {
-    WebYoutube,
-    WhatsappPhone,
-    SmallerSize,
-    HighQualityArchive,
-    AudioOnlyMp3,
-    ImageDocConvert,
+    BestUniversalVideo,
+    SmartSizeCompressor,
+    FastSocialMobile,
+    LosslessArchivalMaster,
+    AudioExtractorVoice,
+    GifQuickClip,
+    ImageBatchConvert,
+    UrlMediaDownloader,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -390,15 +853,121 @@ pub enum PresetStatus {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SourceKind {
+    LocalFile,
+    UrlStream,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSpec {
+    pub kind: SourceKind,
+    pub url: Option<String>,
+    pub platform_hint: Option<String>,
+    pub is_playlist: bool,
+    pub playlist_index: Option<u32>,
+    pub playlist_title: Option<String>,
+    pub title: Option<String>,
+    pub uploader: Option<String>,
+    pub available_qualities: Vec<String>,
+    pub available_subtitle_langs: Vec<String>,
+    pub download: Option<DownloadSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSpec {
+    pub mode: String,
+    pub preferred_quality: String,
+    pub format_selector: String,
+    pub remux_when_compatible: bool,
+    pub subtitle_langs: Vec<String>,
+    pub subtitle_action: String,
+    pub embed_chapters: bool,
+    pub embed_thumbnail: bool,
+    pub output_template: String,
+    pub concurrent_fragments: u8,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ContainerFormat {
-    Mp4, Mkv, Webm, Mov, Mp3, M4a, Flac, Png, Jpg, Webp, Avif, Gif, Svg, Pdf, Txt, Md,
+    Mp4, Mkv, Webm, Mov, Mp3, M4a, Flac, Wav, Opus,
+    Png, Jpg, Webp, Avif, Gif, Svg, Pdf, Txt, Md, Srt, Vtt, Ass,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum HwAccelMode {
     Auto, Nvenc, Qsv, Amf, Vaapi, Mediacodec, CpuFallback,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressorSpec {
+    pub enabled: bool,
+    pub mode: String,
+    pub target_size_mb: Option<f32>,
+    pub reduction_percent: u8,
+    pub two_pass: bool,
+    pub vfr: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CropBoxSpec {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LosslessCutSegment {
+    pub id: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LosslessCutJoinSpec {
+    pub enabled: bool,
+    pub segments: Vec<LosslessCutSegment>,
+    pub merge_input_paths: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrimCropRotateSpec {
+    pub trim_enabled: bool,
+    pub start_sec: f64,
+    pub end_sec: Option<f64>,
+    pub crop_aspect: String,
+    pub crop_box: Option<CropBoxSpec>,
+    pub rotation: u16,
+    pub flip_horizontal: bool,
+    pub flip_vertical: bool,
+    pub lossless_cut_join: LosslessCutJoinSpec,
+    pub gif_fps: u8,
+    pub gif_width: u32,
+    pub gif_loop: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatermarkSpec {
+    pub enabled: bool,
+    pub kind: String,
+    pub text: String,
+    pub image_path: String,
+    pub position: String,
+    pub opacity: f32,
+    pub scale_pct: u8,
+    pub margin_px: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -430,12 +999,24 @@ pub struct ToneMapSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AudioEnhanceSpec {
+    pub noise_reduction: bool,
+    pub noise_floor_db: i16,
+    pub vocal_clarity: bool,
+    pub vocal_isolation: bool,
+    pub de_esser: bool,
+    pub cover_image_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AudioEncodingSpec {
     pub codec: String,
     pub channels: Option<u8>,
     pub sample_rate: Option<u32>,
     pub bitrate_kbps: u32,
     pub loudness: LoudnessSpec,
+    pub enhance: AudioEnhanceSpec,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,10 +1031,99 @@ pub struct LoudnessSpec {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SubtitleSpec {
+pub struct ExternalSubtitleTrack {
+    pub id: String,
+    pub path: PathBuf,
+    pub language: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubtitleOpsSpec {
     pub mode: String,
+    pub output_format: String,
     pub source_file: String,
     pub track_index: usize,
+    pub language: String,
+    pub external_tracks: Vec<ExternalSubtitleTrack>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageBatchSpec {
+    pub quality: u8,
+    pub strip_metadata: bool,
+    pub resize_width: Option<u32>,
+    pub resize_height: Option<u32>,
+    pub maintain_aspect: bool,
+    pub pdf_page_size: String,
+    pub markdown_theme: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoTranscribeSpec {
+    pub enabled: bool,
+    pub language: String,
+    pub output_format: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureProfileSpec {
+    pub enabled: bool,
+    pub source: String,
+    pub fps: u16,
+    pub include_system_audio: bool,
+    pub include_mic: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsVoiceSpec {
+    pub enabled: bool,
+    pub voice: String,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartToolSpec {
+    pub watermark_cleanup: bool,
+    pub background_removal: bool,
+    pub restoration_colorize: bool,
+    pub scene_detection: bool,
+    pub ai_upscale: String,
+    pub auto_transcribe: AutoTranscribeSpec,
+    pub tts_voice: TtsVoiceSpec,
+    pub capture_profile: CaptureProfileSpec,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchFolderRule {
+    pub id: String,
+    pub name: String,
+    pub watch_dir: PathBuf,
+    pub output_dir: PathBuf,
+    pub file_glob: String,
+    pub target_preset_id: PresetId,
+    pub custom_preset_id: Option<String>,
+    pub delete_source_on_success: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DagPipelineNode {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub detail: String,
+    pub filter_op: Option<String>,
+    pub enabled: bool,
+    pub removable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -463,6 +1133,7 @@ pub struct DagExecutionSpec {
     pub chunk_duration_sec: u32,
     pub max_parallel_workers: usize,
     pub depends_on_job_id: Option<String>,
+    pub nodes: Vec<DagPipelineNode>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -481,11 +1152,12 @@ pub trait NtkBackendExecutor {
     type Error;
 
     fn validate_ast(&self, job: &ConversionJobState) -> Result<(), Self::Error>;
+    fn download_stream(&self, job: &ConversionJobState) -> Result<PathBuf, Self::Error>;
     fn compile_ffmpeg_args(&self, job: &ConversionJobState) -> Vec<String>;
     fn execute_dag(&self, batch: &[ConversionJobState]) -> Result<(), Self::Error>;
 }
 
-/// Example manifest deserialization entrypoint for batch (${jobs.length} jobs, lead id: ${leadJson})
+/// Manifest deserialization entrypoint for batch (${jobs.length} jobs, lead id: ${leadJson})
 pub fn load_batch_manifest(json_payload: &str) -> Result<Vec<ConversionJobState>, serde_json::Error> {
     let jobs: Vec<ConversionJobState> = serde_json::from_str(json_payload)?;
     for job in &jobs {

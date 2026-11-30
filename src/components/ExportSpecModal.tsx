@@ -1,5 +1,10 @@
 import { useMemo, useState } from 'react';
-import type { ConversionJobState, WorkbenchSettings } from '../core/types';
+import type {
+  ConversionJobState,
+  CustomUserPreset,
+  WatchFolderRule,
+  WorkbenchSettings,
+} from '../core/types';
 import { generateRustSpec } from '../core/compiler';
 import { triggerBlobDownload } from '../core/probe';
 import { Check, Code2, Copy, Download, FileJson, X } from 'lucide-react';
@@ -9,6 +14,8 @@ interface ExportSpecModalProps {
   jobs: ConversionJobState[];
   selectedJobId: string | null;
   settings: WorkbenchSettings;
+  customPresets: CustomUserPreset[];
+  watchFolderRules: WatchFolderRule[];
   onClose: () => void;
 }
 
@@ -17,6 +24,8 @@ export function ExportSpecModal({
   jobs,
   selectedJobId,
   settings,
+  customPresets,
+  watchFolderRules,
   onClose,
 }: ExportSpecModalProps) {
   const [activeTab, setActiveTab] = useState<'json' | 'rust'>('json');
@@ -31,15 +40,17 @@ export function ExportSpecModal({
   const jsonPayload = useMemo(() => {
     const targetJobs = scope === 'selected' && selectedJob ? [selectedJob] : jobs;
     const manifest = {
-      schemaVersion: '1.0.0',
+      schemaVersion: '2.0.0',
       exportedAt: new Date().toISOString(),
       phase: 'phase-1-web',
       targetRuntime: settings.phase2TargetOs,
       jobCount: targetJobs.length,
+      customPresets,
+      watchFolderRules,
       jobs: targetJobs,
     };
     return JSON.stringify(manifest, null, 2);
-  }, [jobs, selectedJob, scope, settings.phase2TargetOs]);
+  }, [jobs, selectedJob, scope, settings.phase2TargetOs, customPresets, watchFolderRules]);
 
   const rustSpec = useMemo(
     () => generateRustSpec(jobs, settings.phase2TargetOs),
@@ -64,8 +75,8 @@ export function ExportSpecModal({
     const blob = new Blob([jsonPayload], { type: 'application/json;charset=utf-8' });
     const filename =
       scope === 'selected' && selectedJob
-        ? `${selectedJob.id}_ast_v1.json`
-        : 'ntk_batch_ast_v1.json';
+        ? `${selectedJob.id}_ast_v2.json`
+        : 'ntk_batch_ast_v2.json';
     triggerBlobDownload(blob, filename);
   };
 
@@ -89,7 +100,7 @@ export function ExportSpecModal({
               Export AST &amp; Phase 2 Rust Specification
             </h2>
             <p className="text-xs text-[#8e9bb0] mt-0.5">
-              Canonical ConversionJobState (schemaVersion 1.0.0) ready for Google Antigravity &amp; ntk-core
+              Canonical ConversionJobState (schemaVersion 2.0.0) ready for Google Antigravity &amp; ntk-core
             </p>
           </div>
           <button
@@ -121,7 +132,7 @@ export function ExportSpecModal({
               }`}
             >
               <FileJson className="w-3.5 h-3.5" />
-              JSON AST Manifest
+              JSON AST Manifest (v2.0.0)
             </button>
             <button
               type="button"
@@ -184,7 +195,7 @@ export function ExportSpecModal({
         {/* Drawer Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 bg-[#181d27] border-t border-[#2d3648]">
           <span className="text-xs text-[#8d9ab0] font-mono">
-            Target: {settings.phase2TargetOs} · Schema v1.0.0
+            Target: {settings.phase2TargetOs} · Schema v2.0.0
           </span>
           <div className="flex items-center gap-2.5">
             <button

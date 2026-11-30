@@ -4,16 +4,21 @@ export type WorkspaceTab = 'converter' | 'dag';
 export type MediaKind = 'video' | 'audio' | 'image' | 'subtitle' | 'document';
 
 export type PresetId =
-  | 'web-youtube'
-  | 'whatsapp-phone'
-  | 'smaller-size'
-  | 'high-quality-archive'
-  | 'audio-only-mp3'
-  | 'image-doc-convert';
+  | 'best-universal-video'
+  | 'smart-size-compressor'
+  | 'fast-social-mobile'
+  | 'lossless-archival-master'
+  | 'audio-extractor-voice'
+  | 'gif-quick-clip'
+  | 'image-batch-convert'
+  | 'url-media-downloader';
 
 export type PresetStatus = 'preset' | 'custom-pro';
 
-export type ExecutionCapability = 'browser-native' | 'simulated-dag-pipeline';
+export type ExecutionCapability =
+  | 'browser-native'
+  | 'url-download-pipeline'
+  | 'simulated-dag-pipeline';
 
 export type ContainerFormat =
   | 'mp4'
@@ -23,6 +28,8 @@ export type ContainerFormat =
   | 'mp3'
   | 'm4a'
   | 'flac'
+  | 'wav'
+  | 'opus'
   | 'png'
   | 'jpg'
   | 'webp'
@@ -31,7 +38,10 @@ export type ContainerFormat =
   | 'svg'
   | 'pdf'
   | 'txt'
-  | 'md';
+  | 'md'
+  | 'srt'
+  | 'vtt'
+  | 'ass';
 
 export type VideoCodec =
   | 'h264_nvenc'
@@ -41,6 +51,7 @@ export type VideoCodec =
   | 'libsvtav1'
   | 'libvpx-vp9'
   | 'prores_ks'
+  | 'gif'
   | 'copy'
   | 'none';
 
@@ -68,7 +79,15 @@ export type AudioCodec =
   | 'copy'
   | 'none';
 
-export type SubtitleMode = 'none' | 'sidecar-srt' | 'sidecar-vtt' | 'burn-in';
+export type SubtitleMode =
+  | 'none'
+  | 'soft-mux'
+  | 'sidecar-srt'
+  | 'sidecar-vtt'
+  | 'sidecar-ass'
+  | 'burn-in';
+
+export type SubtitleFormat = 'srt' | 'vtt' | 'ass';
 
 export type ChunkStrategy = 'none' | 'scene-detect' | 'fixed-duration';
 
@@ -83,6 +102,7 @@ export type JobStatus =
 
 export type AstBranch =
   | 'container'
+  | 'source.download'
   | 'video.codec'
   | 'video.hwAccel'
   | 'video.rateControl'
@@ -91,11 +111,17 @@ export type AstBranch =
   | 'video.fps'
   | 'video.toneMap'
   | 'video.filters'
+  | 'compressor'
+  | 'edit.trimCropRotate'
+  | 'edit.watermark'
   | 'audio.codec'
   | 'audio.channels'
   | 'audio.bitrate'
   | 'audio.loudness'
+  | 'audio.enhance'
   | 'subtitles'
+  | 'imageDoc'
+  | 'smartTools'
   | 'dag';
 
 export interface SubtitleTrackInfo {
@@ -124,6 +150,128 @@ export interface MediaProbeMetadata {
   subtitleTracks: SubtitleTrackInfo[];
   bitrateKbps: number;
 }
+
+export type SourceKind = 'local-file' | 'url-stream';
+
+export type DownloadMode = 'video-audio' | 'audio-only' | 'subtitles-only';
+
+export type DownloadQuality = 'best' | '2160p' | '1080p' | '720p' | '480p' | 'audio-best';
+
+export interface DownloadSpec {
+  mode: DownloadMode;
+  preferredQuality: DownloadQuality;
+  formatSelector: string;
+  remuxWhenCompatible: boolean;
+  subtitleLangs: string[];
+  subtitleAction: 'none' | 'sidecar' | 'embed' | 'burn-in';
+  embedChapters: boolean;
+  embedThumbnail: boolean;
+  outputTemplate: string;
+  concurrentFragments: number;
+  rateLimitKbps: number | null;
+  cookiesFromBrowser: 'none' | 'chrome' | 'firefox' | 'edge' | 'safari';
+}
+
+export interface SourceSpec {
+  kind: SourceKind;
+  url: string | null;
+  platformHint: string | null;
+  isPlaylist: boolean;
+  playlistIndex: number | null;
+  playlistTitle: string | null;
+  title: string | null;
+  uploader: string | null;
+  availableQualities: DownloadQuality[];
+  availableSubtitleLangs: string[];
+  download: DownloadSpec | null;
+}
+
+export interface CompressorSpec {
+  enabled: boolean;
+  mode: 'target-mb' | 'percent-reduction' | 'quality';
+  targetSizeMb: number | null;
+  reductionPercent: number; // e.g., 50 = aim for 50% smaller
+  twoPass: boolean;
+  vfr: boolean;
+}
+
+export type CropAspectRatio = 'none' | '16:9' | '9:16' | '1:1' | '4:3' | '4:5';
+export type RotationDegrees = 0 | 90 | 180 | 270;
+
+export interface CropBoxSpec {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface LosslessCutSegment {
+  id: string;
+  startSec: number;
+  endSec: number;
+  label: string;
+}
+
+export interface LosslessCutJoinSpec {
+  enabled: boolean;
+  segments: LosslessCutSegment[];
+  mergeInputPaths: string[];
+}
+
+export interface MediaMetadataEdit {
+  title: string;
+  artist: string;
+  album: string;
+  stripAll: boolean;
+}
+
+export interface TrimCropRotateSpec {
+  trimEnabled: boolean;
+  startSec: number;
+  endSec: number | null;
+  cropAspect: CropAspectRatio;
+  cropBox: CropBoxSpec | null;
+  rotation: RotationDegrees;
+  flipHorizontal: boolean;
+  flipVertical: boolean;
+  playbackSpeed: number; // 0.25 .. 4.0 (1.0 = normal)
+  metadata: MediaMetadataEdit;
+  losslessCutJoin: LosslessCutJoinSpec;
+  gifFps: number;
+  gifWidth: number;
+  gifLoop: boolean;
+}
+
+export type EditSpec = TrimCropRotateSpec;
+
+export type WatermarkPosition =
+  | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-right'
+  | 'center';
+
+export interface WatermarkSpec {
+  enabled: boolean;
+  kind: 'text' | 'image';
+  text: string;
+  imagePath: string;
+  position: WatermarkPosition;
+  opacity: number; // 0.1 .. 1.0
+  scalePct: number; // 5 .. 100
+  marginPx: number;
+}
+
+export interface AudioEnhanceSpec {
+  noiseReduction: boolean;
+  noiseFloorDb: number; // e.g. -25
+  vocalClarity: boolean;
+  vocalIsolation: boolean;
+  deEsser: boolean;
+  coverImagePath: string; // Optional still cover art for audio-to-video export
+}
+
+export type AudioToolSpec = AudioEnhanceSpec;
 
 export interface VideoEncodingSpec {
   codec: VideoCodec;
@@ -158,24 +306,82 @@ export interface AudioEncodingSpec {
     targetTP: number; // dBTP e.g. -1.0, -1.5
     lra: number; // LU e.g. 11
   };
+  enhance: AudioEnhanceSpec;
 }
 
-export interface SubtitleSpec {
+export interface ExternalSubtitleTrack {
+  id: string;
+  path: string;
+  language: string;
+  label: string;
+}
+
+export interface SubtitleOpsSpec {
   mode: SubtitleMode;
+  outputFormat: SubtitleFormat;
   sourceFile: string;
   trackIndex: number;
+  language: string;
+  externalTracks: ExternalSubtitleTrack[];
 }
 
-export interface ImageDocumentSpec {
+export type SubtitleSpec = SubtitleOpsSpec;
+export type SubtitleToolSpec = SubtitleOpsSpec;
+
+export interface ImageBatchSpec {
   quality: number; // 1-100
   stripMetadata: boolean;
   resizeWidth: number | null;
+  resizeHeight: number | null;
+  maintainAspect: boolean;
+  pdfPageSize: 'a4' | 'letter' | 'fit';
   markdownTheme: 'clean' | 'technical';
+}
+
+export type ImageDocumentSpec = ImageBatchSpec;
+export type ImageToolSpec = ImageBatchSpec;
+
+export interface RecorderProfileSpec {
+  enabled: boolean;
+  source: 'none' | 'screen' | 'window' | 'webcam';
+  fps: number;
+  includeSystemAudio: boolean;
+  includeMic: boolean;
+}
+
+/**
+ * Phase 2 AI & Screen/App Capture AST hooks ready for native Rust / Antigravity execution.
+ */
+export interface SmartToolSpec {
+  watermarkCleanup: boolean;
+  backgroundRemoval: boolean;
+  restorationColorize: boolean;
+  sceneDetection: boolean;
+  aiUpscale: 'none' | '2x' | '4x';
+  autoTranscribe: {
+    enabled: boolean;
+    language: string;
+    outputFormat: SubtitleFormat;
+  };
+  ttsVoice: {
+    enabled: boolean;
+    voice: string;
+    language: string;
+  };
+  captureProfile: RecorderProfileSpec;
 }
 
 export interface DagPipelineNode {
   id: string;
-  kind: 'ingest' | 'validate' | 'loudness-pass1' | 'filter' | 'encode' | 'mux' | 'package';
+  kind:
+    | 'download'
+    | 'ingest'
+    | 'validate'
+    | 'loudness-pass1'
+    | 'filter'
+    | 'encode'
+    | 'mux'
+    | 'package';
   label: string;
   detail: string;
   filterOp?: string;
@@ -206,6 +412,7 @@ export interface JobTelemetry {
   ewmaFps: number;
   etaSeconds: number | null;
   processedBytes: number;
+  downloadSpeedMbps: number | null;
   startedAt: number | null;
   completedAt: number | null;
   errorMessage: string | null;
@@ -213,31 +420,65 @@ export interface JobTelemetry {
 }
 
 /**
- * Canonical Single Source of Truth AST (`schemaVersion: "1.0.0"`)
+ * Canonical Single Source of Truth AST (`schemaVersion: "2.0.0"`)
  * Shared between Phase 1 Web workbench and Phase 2 Rust (`ntk-core`) export.
  */
 export interface ConversionJobState {
-  schemaVersion: '1.0.0';
+  schemaVersion: '2.0.0';
   id: string;
   filename: string;
   sourcePath: string;
   outputFilename: string;
   destinationDir: string;
-  thumbnailTone: 'mountain' | 'ocean' | 'studio' | 'forest' | 'audio' | 'document';
+  thumbnailTone: 'mountain' | 'ocean' | 'studio' | 'forest' | 'audio' | 'document' | 'stream';
+  source: SourceSpec;
   probe: MediaProbeMetadata;
   basePresetId: PresetId;
   presetStatus: PresetStatus;
   customizedBranches: AstBranch[];
   container: ContainerFormat;
   video: VideoEncodingSpec;
+  compressor: CompressorSpec;
+  edit: TrimCropRotateSpec;
+  watermark: WatermarkSpec;
   audio: AudioEncodingSpec;
-  subtitles: SubtitleSpec;
-  imageDoc: ImageDocumentSpec;
+  subtitles: SubtitleOpsSpec;
+  imageDoc: ImageBatchSpec;
+  smartTools: SmartToolSpec;
   dag: DagExecutionSpec;
   status: JobStatus;
   telemetry: JobTelemetry;
   /** True when a real browser File object is loaded in memory for client-side conversion */
   hasBrowserFile?: boolean;
+}
+
+export interface CustomUserPreset {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  basePresetId: PresetId;
+  container: ContainerFormat;
+  video: VideoEncodingSpec;
+  compressor: CompressorSpec;
+  edit: TrimCropRotateSpec;
+  watermark: WatermarkSpec;
+  audio: AudioEncodingSpec;
+  subtitles: SubtitleOpsSpec;
+  imageDoc: ImageBatchSpec;
+  smartTools: SmartToolSpec;
+}
+
+export interface WatchFolderRule {
+  id: string;
+  name: string;
+  watchDir: string;
+  outputDir: string;
+  fileGlob: string;
+  targetPresetId: PresetId;
+  customPresetId: string | null;
+  deleteSourceOnSuccess: boolean;
+  enabled: boolean;
 }
 
 export interface ValidationIssue {
