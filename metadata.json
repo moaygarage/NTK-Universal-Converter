@@ -1,0 +1,6 @@
+{
+  "name": "NTK Universal Converter",
+  "description": "Phase 1 Web media conversion workbench with Novice/Pro modes, canonical ConversionJobState AST, pre-flight validation, DAG orchestration, and Rust serde export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
