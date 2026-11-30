@@ -3,6 +3,7 @@ import type {
   ConversionJobState,
   CustomUserPreset,
   PresetId,
+  StagedMediaRef,
   WatchFolderRule,
   WorkbenchSettings,
 } from './types';
@@ -14,6 +15,7 @@ import {
   defaultWatermarkSpec,
   stripExtension,
 } from './presets';
+import { normalizeCleanupPolicy } from './cleanup';
 
 export const STORAGE_KEY = 'ntk_universal_converter_v2';
 export const LEGACY_STORAGE_KEY_V1 = 'ntk_universal_converter_v1';
@@ -44,9 +46,32 @@ const V1_TO_V2_PRESET_MAP: Record<string, PresetId> = {
   'url-media-downloader': 'url-media-downloader',
 };
 
+function sanitizePersistedStagedMedia(raw: unknown): StagedMediaRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is StagedMediaRef => {
+      if (!item || typeof item !== 'object') return false;
+      const r = item as Partial<StagedMediaRef>;
+      return (
+        typeof r.id === 'string' &&
+        typeof r.backend === 'string' &&
+        typeof r.role === 'string' &&
+        typeof r.label === 'string'
+      );
+    })
+    // Transient in-memory File handles and blob URLs do not survive a full browser reload
+    .filter((r) => r.backend !== 'memory-file' && r.backend !== 'output-blob')
+    .map((r) => ({
+      ...r,
+      byteSize: typeof r.byteSize === 'number' && Number.isFinite(r.byteSize) ? Math.max(0, r.byteSize) : 0,
+      createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : Date.now(),
+      objectUrl: null,
+    }));
+}
+
 /**
  * Migrates a schemaVersion "1.0.0" (or partial v2.0.0) job record cleanly to v2.0.0
- * while preserving `basePresetId`, `presetStatus`, and `customizedBranches`.
+ * while preserving `basePresetId`, `presetStatus`, `customizedBranches`, and `stagedMedia`.
  */
 export function migrateJobToV2(rawJob: unknown): ConversionJobState | null {
   if (!rawJob || typeof rawJob !== 'object') return null;
@@ -205,6 +230,7 @@ export function migrateJobToV2(rawJob: unknown): ConversionJobState | null {
       logs: Array.isArray(telObj.logs) ? telObj.logs : [],
     },
     hasBrowserFile: false,
+    stagedMedia: sanitizePersistedStagedMedia(j.stagedMedia),
   };
 }
 
@@ -223,8 +249,15 @@ export function normalizeRestoredJobs(jobs: unknown[]): ConversionJobState[] {
 export function serializeWorkbenchState(state: PersistedWorkbenchState): string {
   const sanitized: PersistedWorkbenchState = {
     schemaVersion: '2.0.0',
-    settings: state.settings,
-    jobs: state.jobs.map((j) => ({ ...j, hasBrowserFile: false })),
+    settings: {
+      ...state.settings,
+      cleanupPolicy: normalizeCleanupPolicy(state.settings.cleanupPolicy),
+    },
+    jobs: state.jobs.map((j) => ({
+      ...j,
+      hasBrowserFile: false,
+      stagedMedia: sanitizePersistedStagedMedia(j.stagedMedia),
+    })),
     selectedJobId: state.selectedJobId,
     customPresets: state.customPresets ?? [],
     watchFolderRules: state.watchFolderRules ?? [],
@@ -253,9 +286,22 @@ export function deserializeWorkbenchState(raw: string | null): PersistedWorkbenc
       ? (parsed.watchFolderRules as WatchFolderRule[])
       : [];
 
+    const rawSettings = parsed.settings as Partial<WorkbenchSettings>;
+    const normalizedSettings: WorkbenchSettings = {
+      defaultHwAccel: rawSettings.defaultHwAccel ?? 'nvenc',
+      maxConcurrentJobs:
+        typeof rawSettings.maxConcurrentJobs === 'number' ? rawSettings.maxConcurrentJobs : 2,
+      outputNamingPattern: rawSettings.outputNamingPattern ?? '{name}_{preset}.{ext}',
+      destinationDir: rawSettings.destinationDir ?? '~/NTK_Exports',
+      phase2TargetOs: rawSettings.phase2TargetOs ?? 'linux-x86_64',
+      autoAnalyzeOnDrop:
+        typeof rawSettings.autoAnalyzeOnDrop === 'boolean' ? rawSettings.autoAnalyzeOnDrop : true,
+      cleanupPolicy: normalizeCleanupPolicy(rawSettings.cleanupPolicy),
+    };
+
     return {
       schemaVersion: '2.0.0',
-      settings: parsed.settings as WorkbenchSettings,
+      settings: normalizedSettings,
       jobs,
       selectedJobId: selected,
       customPresets,

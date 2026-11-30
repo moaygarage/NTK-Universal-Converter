@@ -30,7 +30,19 @@ import {
   deserializeWorkbenchState,
   serializeWorkbenchState,
 } from './storage';
-import type { ConversionJobState } from './types';
+import {
+  applyAutoClearPolicy,
+  cancelJobsById,
+  clearJobsByStatus,
+  DEFAULT_CLEANUP_POLICY,
+  deleteJobsWithMode,
+  duplicateJob,
+  getBatchStorageSummary,
+  purgeTempAndCache,
+  retryJobsById,
+  selectJobIdsByStatus,
+} from './cleanup';
+import type { ConversionJobState, StagedMediaRef } from './types';
 
 function makeTestFixtureJobs(): ConversionJobState[] {
   const hdrVideo = createJobFromProbe(
@@ -357,6 +369,7 @@ test('DAG cycles, EWMA, SRT<->VTT<->ASS conversion, v2.0.0 persistence, and Rust
       destinationDir: '~/NTK_Exports',
       phase2TargetOs: 'linux-x86_64',
       autoAnalyzeOnDrop: true,
+      cleanupPolicy: { ...DEFAULT_CLEANUP_POLICY },
     },
     jobs: fixtures.map((j, idx) => (idx === 0 ? { ...j, status: 'Processing' as const } : j)),
     selectedJobId: a.id,
@@ -367,6 +380,7 @@ test('DAG cycles, EWMA, SRT<->VTT<->ASS conversion, v2.0.0 persistence, and Rust
   assert.ok(restored !== null);
   assert.equal(restored.schemaVersion, '2.0.0');
   assert.equal(restored.jobs[0].status, 'Paused');
+  assert.equal(restored.settings.cleanupPolicy.retainOutputs, true);
 
   // Rust v2.0.0 spec alignment
   const rust = generateRustSpec(fixtures, 'linux-x86_64');
@@ -381,13 +395,17 @@ test('DAG cycles, EWMA, SRT<->VTT<->ASS conversion, v2.0.0 persistence, and Rust
   assert.ok(rust.includes('pub struct ImageBatchSpec'));
   assert.ok(rust.includes('pub struct SmartToolSpec'));
   assert.ok(rust.includes('pub struct WatchFolderRule'));
+  assert.ok(rust.includes('pub enum DeleteMode'));
+  assert.ok(rust.includes('pub struct CleanupPolicySpec'));
+  assert.ok(rust.includes('pub struct StagedMediaRef'));
   assert.ok(rust.includes('fn download_stream(&self, job: &ConversionJobState)'));
+  assert.ok(rust.includes('fn cleanup_job(&self, job: &ConversionJobState, mode: DeleteMode)'));
 });
 
 test('v1.0.0 -> v2.0.0 migration preserves presetStatus & customizedBranches, and custom presets / extended CLI work cleanly', () => {
   const [hdrJob] = makeTestFixtureJobs();
 
-  // Simulate legacy v1.0.0 persisted payload
+  // Simulate legacy v1.0.0 persisted payload (missing cleanupPolicy and stagedMedia)
   const legacyV1Payload = JSON.stringify({
     schemaVersion: '1.0.0',
     settings: {
@@ -440,6 +458,8 @@ test('v1.0.0 -> v2.0.0 migration preserves presetStatus & customizedBranches, an
   assert.equal(migrated.jobs[0].source.kind, 'local-file');
   assert.equal(migrated.jobs[0].compressor.vfr, false);
   assert.equal(migrated.jobs[0].smartTools.aiUpscale, 'none');
+  assert.equal(migrated.settings.cleanupPolicy.autoCleanupTempFiles, true);
+  assert.equal(migrated.settings.cleanupPolicy.retainOutputs, true);
 
   // Test VFR + custom cropBox + lossless cut/join + speed + metadata + smartTools CLI
   const advancedJob = updateJobWithProEdit(
@@ -487,4 +507,209 @@ test('v1.0.0 -> v2.0.0 migration preserves presetStatus & customizedBranches, an
   assert.equal(applied.compressor.vfr, true);
   assert.equal(applied.smartTools.aiUpscale, '2x');
   assert.equal(applied.filename, hdrJob.filename);
+});
+
+test('deleteJobsWithMode distinguishes history-only vs history-and-file deletion and revokes URLs cleanly', () => {
+  const [a, b] = makeTestFixtureJobs();
+  const stagedA: StagedMediaRef[] = [
+    {
+      id: 'ref-a-temp',
+      role: 'source-temp',
+      backend: 'opfs',
+      label: 'OPFS staged source',
+      byteSize: 4_000_000,
+      createdAt: 1000,
+      objectUrl: 'blob:ntk/preview-a',
+      storageKey: 'opfs-a',
+    },
+    {
+      id: 'ref-a-out',
+      role: 'output-artifact',
+      backend: 'output-blob',
+      label: 'Converted MP4 blob',
+      byteSize: 2_500_000,
+      createdAt: 2000,
+      objectUrl: 'blob:ntk/output-a',
+    },
+  ];
+  const jobA: ConversionJobState = { ...a, stagedMedia: stagedA };
+  const jobB: ConversionJobState = { ...b, dag: { ...b.dag, dependsOnJobId: a.id } };
+
+  // 1. history-only: removes job & revokes URLs, but does NOT delete stored media refs
+  const revokedOnly: string[] = [];
+  const deletedOnly: string[] = [];
+  const resHistory = deleteJobsWithMode([jobA, jobB], [jobA.id], 'history-only', {
+    revokeObjectUrl: (u) => revokedOnly.push(u),
+    deleteStagedRef: (r) => deletedOnly.push(r.id),
+  });
+  assert.equal(resHistory.remainingJobs.length, 1);
+  assert.equal(resHistory.remainingJobs[0].dag.dependsOnJobId, null, 'Clears dangling DAG dependency');
+  assert.deepEqual(revokedOnly, ['blob:ntk/preview-a', 'blob:ntk/output-a']);
+  assert.deepEqual(deletedOnly, [], 'history-only must NOT delete stored files');
+  assert.equal(resHistory.freedBytes, 0);
+
+  // 2. history-and-file: removes job, revokes URLs, releases memory file, AND deletes staged files
+  const revokedFull: string[] = [];
+  const deletedFull: string[] = [];
+  const releasedMem: string[] = [];
+  const resFull = deleteJobsWithMode([jobA, jobB], [jobA.id], 'history-and-file', {
+    revokeObjectUrl: (u) => revokedFull.push(u),
+    deleteStagedRef: (r) => deletedFull.push(r.id),
+    releaseMemoryFile: (id) => releasedMem.push(id),
+  });
+  assert.equal(resFull.remainingJobs.length, 1);
+  assert.deepEqual(revokedFull, ['blob:ntk/preview-a', 'blob:ntk/output-a']);
+  assert.deepEqual(deletedFull, ['ref-a-temp', 'ref-a-out']);
+  assert.deepEqual(releasedMem, [jobA.id]);
+  assert.equal(resFull.freedBytes, 6_500_000);
+});
+
+test('batch selection by status, duplicate, retry, cancel, and clear helpers behave deterministically', () => {
+  const [a, b, c] = makeTestFixtureJobs();
+  const jobs: ConversionJobState[] = [
+    { ...a, status: 'Processing' },
+    { ...b, status: 'Completed' },
+    { ...c, status: 'Failed' },
+  ];
+
+  assert.deepEqual(selectJobIdsByStatus(jobs, 'all'), [a.id, b.id, c.id]);
+  assert.deepEqual(selectJobIdsByStatus(jobs, 'running'), [a.id]);
+  assert.deepEqual(selectJobIdsByStatus(jobs, 'completed'), [b.id]);
+  assert.deepEqual(selectJobIdsByStatus(jobs, 'failed'), [c.id]);
+  assert.deepEqual(selectJobIdsByStatus(jobs, 'queued'), []);
+
+  // Duplicate creates fresh Pending copy without mutating source
+  const dup = duplicateJob(b, 'dup-b-1', 9999);
+  assert.equal(dup.id, 'dup-b-1');
+  assert.equal(dup.status, 'Pending');
+  assert.equal(dup.filename, 'clip_sdr_copy.mp4');
+  assert.equal(dup.basePresetId, b.basePresetId);
+
+  // Cancel active job only affects active status
+  const cancelled = cancelJobsById(jobs, [a.id, b.id]);
+  assert.equal(cancelled[0].status, 'Cancelled');
+  assert.equal(cancelled[1].status, 'Completed');
+
+  // Batch retry re-analyzes failed/cancelled jobs without interrupting running ones
+  const { jobs: retried, retriedCount } = retryJobsById(jobs, [a.id, c.id], 5000);
+  assert.equal(retriedCount, 1);
+  assert.equal(retried[0].status, 'Processing');
+  assert.equal(retried[2].status, 'Analyzing');
+
+  // Batch clear completed leaves other statuses intact
+  const cleared = clearJobsByStatus(jobs, ['Completed'], 'history-only');
+  assert.equal(cleared.remainingJobs.length, 2);
+  assert.ok(!cleared.remainingJobs.some((j) => j.id === b.id));
+});
+
+test('auto-clear and temp/cache cleanup policies protect in-flight jobs and retain outputs when configured', () => {
+  const [a, b, c] = makeTestFixtureJobs();
+  const now = 1_000_000_000;
+  const oldTs = now - 30 * 3600 * 1000; // 30 hours ago
+
+  const runningJob: ConversionJobState = {
+    ...a,
+    status: 'Processing',
+    stagedMedia: [
+      {
+        id: 'ref-run-temp',
+        role: 'source-temp',
+        backend: 'opfs',
+        label: 'Active temp',
+        byteSize: 10_000_000,
+        createdAt: oldTs,
+      },
+    ],
+  };
+
+  const completedRecentJob: ConversionJobState = {
+    ...b,
+    status: 'Completed',
+    telemetry: { ...b.telemetry, completedAt: now - 3000 }, // 3s ago
+    stagedMedia: [
+      {
+        id: 'ref-done-temp',
+        role: 'intermediate-chunk',
+        backend: 'opfs',
+        label: 'Temp chunk',
+        byteSize: 5_000_000,
+        createdAt: now - 10_000,
+      },
+      {
+        id: 'ref-done-out',
+        role: 'output-artifact',
+        backend: 'output-blob',
+        label: 'Final output',
+        byteSize: 8_000_000,
+        createdAt: now - 3000,
+      },
+    ],
+  };
+
+  const completedOldJob: ConversionJobState = {
+    ...c,
+    id: 'test-job-old-done',
+    status: 'Completed',
+    telemetry: { ...c.telemetry, completedAt: now - 60_000 }, // 60s ago
+    stagedMedia: [
+      {
+        id: 'ref-old-out',
+        role: 'output-artifact',
+        backend: 'output-blob',
+        label: 'Old output',
+        byteSize: 2_000_000,
+        createdAt: now - 60_000,
+      },
+    ],
+  };
+
+  // Summary check before cleanup
+  const summaryBefore = getBatchStorageSummary([runningJob, completedRecentJob, completedOldJob]);
+  assert.equal(summaryBefore.tempBytes, 15_000_000);
+  assert.equal(summaryBefore.outputBytes, 10_000_000);
+
+  // Run auto-clear with 15s delay + retainOutputs: true + autoCleanupTempFiles: true
+  const deletedRefIds: string[] = [];
+  const autoRes = applyAutoClearPolicy(
+    [runningJob, completedRecentJob, completedOldJob],
+    {
+      ...DEFAULT_CLEANUP_POLICY,
+      autoClearCompleted: true,
+      autoClearDelaySec: 15,
+      autoCleanupTempFiles: true,
+      retainOutputs: true,
+    },
+    now,
+    { deleteStagedRef: (r) => deletedRefIds.push(r.id) }
+  );
+
+  // Old completed job (60s > 15s) is cleared; recent completed job (3s < 15s) & running job stay
+  assert.deepEqual(autoRes.clearedCompletedIds, ['test-job-old-done']);
+  assert.equal(autoRes.jobs.length, 2);
+
+  // Running job's temp file MUST NOT be purged even though createdAt is 30h old
+  const runningAfter = autoRes.jobs.find((j) => j.id === runningJob.id)!;
+  assert.equal(runningAfter.stagedMedia?.length, 1);
+
+  // Completed recent job's temp chunk IS purged, while its output-artifact IS retained
+  const recentAfter = autoRes.jobs.find((j) => j.id === completedRecentJob.id)!;
+  assert.equal(recentAfter.stagedMedia?.length, 1);
+  assert.equal(recentAfter.stagedMedia?.[0].role, 'output-artifact');
+  assert.ok(deletedRefIds.includes('ref-done-temp'));
+  assert.ok(!deletedRefIds.includes('ref-done-out'));
+
+  // Explicit purge with maxStorageMb budget when retainOutputs is false evicts finished output too
+  const budgetRes = purgeTempAndCache(
+    [runningAfter, recentAfter],
+    {
+      ...DEFAULT_CLEANUP_POLICY,
+      maxStorageMb: 1,
+      retainOutputs: false,
+    },
+    now
+  );
+  const recentAfterBudget = budgetRes.jobs.find((j) => j.id === completedRecentJob.id)!;
+  assert.equal(recentAfterBudget.stagedMedia?.length, 0);
+  // In-flight job STILL untouched
+  assert.equal(budgetRes.jobs.find((j) => j.id === runningJob.id)?.stagedMedia?.length, 1);
 });

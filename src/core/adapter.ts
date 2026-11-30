@@ -237,9 +237,37 @@ export const browserPhase1Adapter: ConversionEngineAdapter = {
 
       if (nextPct >= 100) {
         const cap = this.getCapability(job);
+        const existingRefs = job.stagedMedia ?? [];
+        const hasOutputRef = existingRefs.some((r) => r.role === 'output-artifact');
+        const nextStaged = hasOutputRef
+          ? existingRefs
+          : [
+              ...existingRefs,
+              {
+                id: `ref-out-${job.id}`,
+                role: 'output-artifact' as const,
+                backend:
+                  cap.mode === 'browser-native'
+                    ? ('output-blob' as const)
+                    : ('companion-native' as const),
+                label:
+                  cap.mode === 'browser-native'
+                    ? `Converted output (${job.outputFilename})`
+                    : `Output target (${job.outputFilename})`,
+                byteSize: estBytes,
+                createdAt: Date.now(),
+                objectUrl: null,
+                storageKey: null,
+                nativePath:
+                  cap.mode === 'browser-native'
+                    ? null
+                    : `${job.destinationDir}/${job.outputFilename}`,
+              },
+            ];
         return {
           ...job,
           status: 'Completed',
+          stagedMedia: nextStaged,
           telemetry: {
             ...nextTelemetry,
             progressPct: 100,

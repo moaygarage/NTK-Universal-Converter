@@ -51,11 +51,14 @@ interface NoviceWorkspaceProps {
   onStartAll: () => void;
   onPauseAll: () => void;
   onClearCompleted: () => void;
+  onClearFailed: () => void;
   onToggleJobRun: (jobId: string) => void;
   onMoveJobToTop: (jobId: string) => void;
   onCancelOrRemoveJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
   onDownloadJob: (jobId: string) => void;
+  autoCleanupTempFiles: boolean;
+  onToggleAutoCleanupTempFiles: (enabled: boolean) => void;
   filePreviewUrls: Record<string, string>;
 }
 
@@ -114,11 +117,14 @@ export function NoviceWorkspace({
   onStartAll,
   onPauseAll,
   onClearCompleted,
+  onClearFailed,
   onToggleJobRun,
   onMoveJobToTop,
   onCancelOrRemoveJob,
   onRetryJob,
   onDownloadJob,
+  autoCleanupTempFiles,
+  onToggleAutoCleanupTempFiles,
   filePreviewUrls,
 }: NoviceWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -161,13 +167,15 @@ export function NoviceWorkspace({
     let outputTotal = 0;
     let activeCount = 0;
     let completedCount = 0;
+    let failedCount = 0;
     for (const j of jobs) {
       sourceTotal += j.probe.fileSizeBytes;
       outputTotal += estimateOutputBytes(j);
       if (j.status === 'Processing' || j.status === 'Analyzing') activeCount++;
       if (j.status === 'Completed') completedCount++;
+      if (j.status === 'Failed' || j.status === 'Cancelled') failedCount++;
     }
-    return { sourceTotal, outputTotal, activeCount, completedCount };
+    return { sourceTotal, outputTotal, activeCount, completedCount, failedCount };
   }, [jobs]);
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
@@ -832,16 +840,38 @@ export function NoviceWorkspace({
 
       {/* Batch Conversion Queue Table */}
       <section aria-label="Batch Conversion Queue" className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-[#f1f5f9] tracking-tight">
-            Unified Conversion &amp; Download Queue
-          </h2>
-          {jobs.length > 0 && (
-            <span className="text-xs text-[#8c99b0] tabular-nums">
-              {batchSummary.activeCount > 0 ? `${batchSummary.activeCount} active · ` : ''}
-              {batchSummary.completedCount} of {jobs.length} completed
-            </span>
-          )}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h2 className="text-lg font-semibold text-[#f1f5f9] tracking-tight">
+              Unified Conversion &amp; Download Queue
+            </h2>
+            {jobs.length > 0 && (
+              <span className="text-xs text-[#8c99b0] tabular-nums">
+                {batchSummary.activeCount > 0 ? `${batchSummary.activeCount} active · ` : ''}
+                {batchSummary.completedCount} of {jobs.length} completed
+              </span>
+            )}
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs text-[#a6b3c7] cursor-pointer select-none">
+            <span>Auto-Clean Temp Files</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoCleanupTempFiles}
+              aria-label="Auto-Clean Temp Files"
+              onClick={() => onToggleAutoCleanupTempFiles(!autoCleanupTempFiles)}
+              className={`relative w-9 h-5 rounded-full transition-colors cursor-pointer ${
+                autoCleanupTempFiles ? 'bg-[#22c55e]' : 'bg-[#353f54]'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                  autoCleanupTempFiles ? 'translate-x-4' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </label>
         </div>
 
         <div className="rounded-xl bg-[#202632] border border-[#30394b] overflow-hidden">
@@ -1058,10 +1088,23 @@ export function NoviceWorkspace({
                             <button
                               type="button"
                               onClick={() => onCancelOrRemoveJob(job.id)}
-                              aria-label={`Remove ${job.filename} from queue`}
+                              aria-label={
+                                job.status === 'Processing' || job.status === 'Analyzing'
+                                  ? `Cancel ${job.filename}`
+                                  : `Delete ${job.filename}`
+                              }
+                              title={
+                                job.status === 'Processing' || job.status === 'Analyzing'
+                                  ? 'Cancel active job'
+                                  : 'Delete (remove from list or delete stored file)'
+                              }
                               className="p-1.5 rounded-lg text-[#8c99b0] hover:text-[#f87171] hover:bg-[#332227] transition-colors cursor-pointer"
                             >
-                              <X className="w-4 h-4" />
+                              {job.status === 'Processing' || job.status === 'Analyzing' ? (
+                                <X className="w-4 h-4" />
+                              ) : (
+                                <Trash2 className="w-4 h-4" />
+                              )}
                             </button>
                           </div>
                         </td>
@@ -1076,7 +1119,10 @@ export function NoviceWorkspace({
           {/* Queue Footer Bar */}
           <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 bg-[#1b202b] border-t border-[#2d3648]">
             <div className="text-xs sm:text-sm text-[#a6b3c7] tabular-nums">
-              <span className="font-medium text-[#e6edf5]">{jobs.length} items</span> queued.
+              <span className="font-medium text-[#e6edf5]">
+                {jobs.length} {jobs.length === 1 ? 'item' : 'items'}
+              </span>{' '}
+              queued.
               <span className="mx-2 text-[#455168]" aria-hidden="true">
                 ·
               </span>
@@ -1099,6 +1145,16 @@ export function NoviceWorkspace({
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Clear Completed
+                </button>
+              )}
+              {batchSummary.failedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearFailed}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium bg-[#2e181d] border border-[#ef4444]/40 text-[#fecaca] hover:bg-[#3f1f26] transition-colors cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Clear Failed
                 </button>
               )}
               {batchSummary.activeCount > 0 && (

@@ -5,6 +5,7 @@ import type {
   ContainerFormat,
   ConversionJobState,
   CustomUserPreset,
+  DeleteMode,
   DownloadSpec,
   HwAccelMode,
   PixelFormat,
@@ -26,6 +27,8 @@ import {
 import { PRESET_DEFINITIONS } from '../core/presets';
 import { validateJobAst } from '../core/validator';
 import { browserPhase1Adapter } from '../core/adapter';
+import type { BatchSelectionFilter, BatchStorageSummary } from '../core/cleanup';
+import { selectJobIdsByStatus } from '../core/cleanup';
 import { MediaThumb } from './MediaThumb';
 import { ProEditPanels } from './ProEditPanels';
 import { AutomationPanels } from './AutomationPanels';
@@ -38,13 +41,16 @@ import {
   CloudDownload,
   Code2,
   Copy,
+  CopyPlus,
   Download,
   GitBranch,
   GripVertical,
+  HardDrive,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  Square,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -55,6 +61,7 @@ interface ProWorkspaceProps {
   phase2TargetOs: string;
   customPresets: CustomUserPreset[];
   watchFolderRules: WatchFolderRule[];
+  storageSummary: BatchStorageSummary;
   onSelectJob: (id: string) => void;
   onProEdit: (jobId: string, updater: (draft: ConversionJobState) => ConversionJobState) => void;
   onRequestResetPreset: (jobId: string) => void;
@@ -62,6 +69,9 @@ interface ProWorkspaceProps {
   onAddFiles: (files: FileList | File[]) => void;
   onAddUrls: (rawUrls: string, options: Partial<DownloadSpec>) => void;
   onClearQueue: () => void;
+  onClearCompleted: () => void;
+  onClearFailed: () => void;
+  onPurgeTempCache: () => void;
   onStartAll: () => void;
   onPauseAll: () => void;
   onReorderJobs: (fromIndex: number, toIndex: number) => void;
@@ -69,8 +79,13 @@ interface ProWorkspaceProps {
   onOpenDagView: () => void;
   onDownloadJob: (jobId: string) => void;
   onRetryJob: (jobId: string) => void;
+  onCancelJob: (jobId: string) => void;
+  onDuplicateJob: (jobId: string) => void;
+  onRequestDeleteJob: (jobId: string, preferredMode?: DeleteMode) => void;
   onBulkApplyPreset: (jobIds: string[], presetId: PresetId) => void;
-  onBulkRemoveJobs: (jobIds: string[]) => void;
+  onBulkApplyHwAccel: (jobIds: string[], hwAccel: HwAccelMode) => void;
+  onBulkRetryJobs: (jobIds: string[]) => void;
+  onBulkDeleteJobs: (jobIds: string[], mode: DeleteMode) => void;
   onSaveCustomPreset: (name: string, description: string) => void;
   onApplyCustomPreset: (presetId: string) => void;
   onDeleteCustomPreset: (presetId: string) => void;
@@ -131,6 +146,7 @@ export function ProWorkspace({
   phase2TargetOs,
   customPresets,
   watchFolderRules,
+  storageSummary,
   onSelectJob,
   onProEdit,
   onRequestResetPreset,
@@ -138,6 +154,9 @@ export function ProWorkspace({
   onAddFiles,
   onAddUrls,
   onClearQueue,
+  onClearCompleted,
+  onClearFailed,
+  onPurgeTempCache,
   onStartAll,
   onPauseAll,
   onReorderJobs,
@@ -145,8 +164,13 @@ export function ProWorkspace({
   onOpenDagView,
   onDownloadJob,
   onRetryJob,
+  onCancelJob,
+  onDuplicateJob,
+  onRequestDeleteJob,
   onBulkApplyPreset,
-  onBulkRemoveJobs,
+  onBulkApplyHwAccel,
+  onBulkRetryJobs,
+  onBulkDeleteJobs,
   onSaveCustomPreset,
   onApplyCustomPreset,
   onDeleteCustomPreset,
@@ -165,6 +189,7 @@ export function ProWorkspace({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [checkedJobIds, setCheckedJobIds] = useState<string[]>([]);
   const [bulkPresetId, setBulkPresetId] = useState<PresetId>('best-universal-video');
+  const [bulkHwAccel, setBulkHwAccel] = useState<HwAccelMode>('nvenc');
 
   const selectedJob = useMemo(
     () => jobs.find((j) => j.id === selectedJobId) ?? jobs[0] ?? null,
@@ -1545,60 +1570,178 @@ export function ProWorkspace({
             />
           )}
 
-          {/* Multi-Select Batch Action Toolbar */}
+          {/* Storage / Cache Usage & Quick Clear Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#141822] border border-[#2a3345] text-[11px]">
+            <div className="flex items-center gap-1.5 text-[#9aa7bc] font-mono tabular-nums min-w-0">
+              <HardDrive className="w-3.5 h-3.5 text-[#34d399] shrink-0" />
+              <span className="truncate">
+                Temp: <span className="text-[#e2e8f0]">{formatBytes(storageSummary.tempBytes)}</span>
+                {' · '}
+                Out: <span className="text-[#93c5fd]">{formatBytes(storageSummary.outputBytes)}</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {jobs.some((j) => j.status === 'Completed') && (
+                <button
+                  type="button"
+                  onClick={onClearCompleted}
+                  className="px-2 py-1 rounded bg-[#212836] border border-[#343f54] text-[#cbd5e1] hover:text-white cursor-pointer"
+                >
+                  Clear Done
+                </button>
+              )}
+              {jobs.some((j) => j.status === 'Failed' || j.status === 'Cancelled') && (
+                <button
+                  type="button"
+                  onClick={onClearFailed}
+                  className="px-2 py-1 rounded bg-[#2e181d] border border-[#ef4444]/40 text-[#fecaca] hover:bg-[#3f1f26] cursor-pointer"
+                >
+                  Clear Failed
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={storageSummary.tempRefCount === 0}
+                onClick={onPurgeTempCache}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#182924] border border-[#34d399]/40 text-[#a7f3d0] hover:bg-[#1f3830] disabled:opacity-40 cursor-pointer"
+              >
+                <Trash2 className="w-3 h-3" />
+                Purge Temp/Cache
+              </button>
+            </div>
+          </div>
+
+          {/* Multi-Select Status Filter & Batch Action Toolbar */}
           {jobs.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#161a24] border border-[#2c3446] text-xs">
-              <label className="inline-flex items-center gap-2 text-[#cbd5e1] cursor-pointer">
-                <input
-                  type="checkbox"
-                  aria-label="Select all batch items"
-                  checked={jobs.length > 0 && validCheckedIds.length === jobs.length}
-                  onChange={(e) =>
-                    setCheckedJobIds(e.target.checked ? jobs.map((j) => j.id) : [])
-                  }
-                  className="accent-[#3b82f6]"
-                />
-                <span>
-                  {validCheckedIds.length > 0
-                    ? `${validCheckedIds.length} selected`
-                    : 'Select items'}
-                </span>
-              </label>
+            <div className="space-y-2 px-2.5 py-2 rounded-lg bg-[#161a24] border border-[#2c3446] text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-[#cbd5e1] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all batch items"
+                    checked={jobs.length > 0 && validCheckedIds.length === jobs.length}
+                    onChange={(e) =>
+                      setCheckedJobIds(e.target.checked ? jobs.map((j) => j.id) : [])
+                    }
+                    className="accent-[#3b82f6]"
+                  />
+                  <span className="font-medium tabular-nums">
+                    {validCheckedIds.length > 0
+                      ? `${validCheckedIds.length} selected`
+                      : 'Select'}
+                  </span>
+                </label>
+
+                <div
+                  className="flex flex-wrap items-center gap-1 text-[11px]"
+                  role="group"
+                  aria-label="Select queue items by status"
+                >
+                  {(
+                    [
+                      ['all', 'All'],
+                      ['queued', 'Queued'],
+                      ['running', 'Running'],
+                      ['completed', 'Done'],
+                      ['failed', 'Failed'],
+                    ] as [BatchSelectionFilter, string][]
+                  ).map(([filter, label]) => (
+                    <button
+                      key={filter}
+                      type="button"
+                      onClick={() => setCheckedJobIds(selectJobIdsByStatus(jobs, filter))}
+                      className="px-1.5 py-0.5 rounded bg-[#1f2634] border border-[#313b4f] text-[#9aa7bc] hover:text-white hover:border-[#4b83e8] cursor-pointer"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                  {validCheckedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCheckedJobIds([])}
+                      className="px-1.5 py-0.5 rounded text-[#8d9ab0] hover:text-white cursor-pointer"
+                    >
+                      None
+                    </button>
+                  )}
+                </div>
+              </div>
 
               {validCheckedIds.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <select
-                    aria-label="Bulk preset target"
-                    value={bulkPresetId}
-                    onChange={(e) => setBulkPresetId(e.target.value as PresetId)}
-                    className="px-2 py-1 rounded bg-[#1f2634] border border-[#333d50] text-[11px] text-[#eef2f7]"
-                  >
-                    {PRESET_DEFINITIONS.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onBulkApplyPreset(validCheckedIds, bulkPresetId);
-                      setCheckedJobIds([]);
-                    }}
-                    className="px-2 py-1 rounded bg-[#253652] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#2c4266] cursor-pointer"
-                  >
-                    Apply
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onBulkRemoveJobs(validCheckedIds);
-                      setCheckedJobIds([]);
-                    }}
-                    className="px-2 py-1 rounded bg-[#2e181d] border border-[#ef4444]/45 text-[#fecaca] hover:bg-[#3f1f26] cursor-pointer"
-                  >
-                    Remove
-                  </button>
+                <div className="space-y-1.5 pt-1.5 border-t border-[#262e40]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label="Bulk preset target"
+                      value={bulkPresetId}
+                      onChange={(e) => setBulkPresetId(e.target.value as PresetId)}
+                      className="flex-1 min-w-[130px] px-2 py-1 rounded bg-[#1f2634] border border-[#333d50] text-[11px] text-[#eef2f7]"
+                    >
+                      {PRESET_DEFINITIONS.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onBulkApplyPreset(validCheckedIds, bulkPresetId);
+                      }}
+                      className="px-2 py-1 rounded bg-[#253652] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#2c4266] text-[11px] font-medium cursor-pointer"
+                    >
+                      Apply Preset
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label="Bulk hardware acceleration override"
+                      value={bulkHwAccel}
+                      onChange={(e) => setBulkHwAccel(e.target.value as HwAccelMode)}
+                      className="px-2 py-1 rounded bg-[#1f2634] border border-[#333d50] text-[11px] text-[#eef2f7]"
+                    >
+                      <option value="nvenc">NVENC</option>
+                      <option value="qsv">QSV</option>
+                      <option value="vaapi">VA-API</option>
+                      <option value="auto">Auto HW</option>
+                      <option value="cpu-fallback">CPU Fallback</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onBulkApplyHwAccel(validCheckedIds, bulkHwAccel)}
+                      className="px-2 py-1 rounded bg-[#212836] border border-[#384357] text-[#dce4f0] hover:bg-[#2b3447] text-[11px] cursor-pointer"
+                    >
+                      Set HW
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onBulkRetryJobs(validCheckedIds)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#1e3252] border border-[#3b82f6]/45 text-[#dbeafe] hover:bg-[#274069] text-[11px] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Retry
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onBulkDeleteJobs(validCheckedIds, 'history-only');
+                        setCheckedJobIds([]);
+                      }}
+                      className="px-2 py-1 rounded bg-[#252c3b] border border-[#3e4a61] text-[#cbd5e1] hover:text-white text-[11px] cursor-pointer"
+                    >
+                      Delete History
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onBulkDeleteJobs(validCheckedIds, 'history-and-file');
+                        setCheckedJobIds([]);
+                      }}
+                      className="px-2 py-1 rounded bg-[#2e181d] border border-[#ef4444]/45 text-[#fecaca] hover:bg-[#3f1f26] text-[11px] font-medium cursor-pointer"
+                    >
+                      Delete + Files
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -1615,6 +1758,7 @@ export function ProWorkspace({
                 const isChecked = validCheckedIds.includes(job.id);
                 const estOut = estimateOutputBytes(job);
                 const pct = Math.round(job.telemetry.progressPct);
+                const isActive = job.status === 'Processing' || job.status === 'Analyzing';
                 return (
                   <div
                     key={job.id}
@@ -1672,35 +1816,63 @@ export function ProWorkspace({
                                 )})`
                               : ''}
                           </span>
-                          {job.status === 'Completed' ? (
+                          <div
+                            className="inline-flex items-center gap-1.5 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {job.status === 'Completed' ? (
+                              <button
+                                type="button"
+                                onClick={() => onDownloadJob(job.id)}
+                                aria-label={`Download ${job.filename}`}
+                                className="inline-flex items-center gap-1 text-[#4ade80] hover:text-white cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                Export
+                              </button>
+                            ) : isActive ? (
+                              <button
+                                type="button"
+                                onClick={() => onCancelJob(job.id)}
+                                aria-label={`Cancel ${job.filename}`}
+                                title="Cancel job"
+                                className="inline-flex items-center gap-0.5 text-[#fbbf24] hover:text-white cursor-pointer"
+                              >
+                                <Square className="w-2.5 h-2.5" />
+                                Stop
+                              </button>
+                            ) : job.status === 'Failed' || job.status === 'Cancelled' ? (
+                              <button
+                                type="button"
+                                onClick={() => onRetryJob(job.id)}
+                                aria-label={`Retry ${job.filename}`}
+                                className="inline-flex items-center gap-1 text-[#93c5fd] hover:text-white cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                Retry
+                              </button>
+                            ) : (
+                              <span>{pct}%</span>
+                            )}
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDownloadJob(job.id);
-                              }}
-                              aria-label={`Download ${job.filename}`}
-                              className="inline-flex items-center gap-1 text-[#4ade80] hover:text-white cursor-pointer shrink-0"
+                              onClick={() => onDuplicateJob(job.id)}
+                              aria-label={`Duplicate ${job.filename}`}
+                              title="Duplicate job"
+                              className="p-0.5 rounded text-[#8d9ab0] hover:text-[#93c5fd] cursor-pointer"
                             >
-                              <Download className="w-3 h-3" />
-                              Export
+                              <CopyPlus className="w-3.5 h-3.5" />
                             </button>
-                          ) : job.status === 'Failed' || job.status === 'Cancelled' ? (
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onRetryJob(job.id);
-                              }}
-                              aria-label={`Retry ${job.filename}`}
-                              className="inline-flex items-center gap-1 text-[#93c5fd] hover:text-white cursor-pointer shrink-0"
+                              onClick={() => onRequestDeleteJob(job.id)}
+                              aria-label={`Delete ${job.filename}`}
+                              title="Delete history or history + stored file"
+                              className="p-0.5 rounded text-[#8d9ab0] hover:text-[#fca5a5] cursor-pointer"
                             >
-                              <RotateCcw className="w-3 h-3" />
-                              Retry
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
-                          ) : (
-                            <span>{pct}%</span>
-                          )}
+                          </div>
                         </div>
                         {pct > 0 && pct < 100 && (
                           <div className="h-1 w-full rounded-full bg-[#30394b] mt-1.5 overflow-hidden">

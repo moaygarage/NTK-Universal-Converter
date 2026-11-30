@@ -1341,6 +1341,35 @@ export function createJobFromProbe(
       ],
     },
     hasBrowserFile,
+    stagedMedia: hasBrowserFile
+      ? [
+          {
+            id: `ref-src-${id}`,
+            role: 'source-temp',
+            backend: 'memory-file',
+            label: `In-memory source (${filename})`,
+            byteSize: probe.fileSizeBytes,
+            createdAt: Date.now(),
+            objectUrl: null,
+            storageKey: null,
+            nativePath: null,
+          },
+        ]
+      : source.kind === 'url-stream'
+      ? [
+          {
+            id: `ref-stream-${id}`,
+            role: 'source-temp',
+            backend: 'companion-native',
+            label: `Stream staging cache (${filename})`,
+            byteSize: probe.fileSizeBytes,
+            createdAt: Date.now(),
+            objectUrl: null,
+            storageKey: null,
+            nativePath: `${destinationDir}/.ntk_cache/${filename}`,
+          },
+        ]
+      : [],
   };
 }
 

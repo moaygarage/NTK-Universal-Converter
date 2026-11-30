@@ -5,7 +5,9 @@ import type {
   ConversionJobState,
   CustomUserPreset,
   DagPipelineNode,
+  DeleteMode,
   DownloadSpec,
+  HwAccelMode,
   PresetId,
   WatchFolderRule,
   WorkbenchSettings,
@@ -26,6 +28,24 @@ import {
 import { applyValidationFix, wouldCreateDependencyCycle } from './core/validator';
 import { appendJobLog, browserPhase1Adapter } from './core/adapter';
 import { loadPersistedWorkbench, savePersistedWorkbench } from './core/storage';
+import { formatBytes } from './core/compiler';
+import {
+  applyAutoClearPolicy,
+  BROWSER_DELETE_SCOPE_NOTICE,
+  cancelJobsById,
+  clearJobsByStatus,
+  DEFAULT_CLEANUP_POLICY,
+  deleteBrowserOpfsEntry,
+  deleteJobsWithMode,
+  duplicateJob,
+  getBatchStorageSummary,
+  getJobStagedSummary,
+  isJobActive,
+  normalizeCleanupPolicy,
+  purgeTempAndCache,
+  retryJobsById,
+  type CleanupExecutionHooks,
+} from './core/cleanup';
 import { exportConvertedJob, probeUploadedFile, triggerBlobDownload } from './core/probe';
 import { HeaderBar } from './components/HeaderBar';
 import { NoviceWorkspace } from './components/NoviceWorkspace';
@@ -49,7 +69,18 @@ const DEFAULT_SETTINGS: WorkbenchSettings = {
   destinationDir: '~/NTK_Exports',
   phase2TargetOs: 'linux-x86_64',
   autoAnalyzeOnDrop: true,
+  cleanupPolicy: { ...DEFAULT_CLEANUP_POLICY },
 };
+
+interface PendingDeleteState {
+  jobIds: string[];
+  mode: 'choose' | DeleteMode;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  secondaryLabel?: string;
+  showScopeNotice: boolean;
+}
 
 function getInitialWorkbenchState(): {
   settings: WorkbenchSettings;
@@ -60,10 +91,26 @@ function getInitialWorkbenchState(): {
 } {
   const restored = loadPersistedWorkbench();
   if (restored) {
+    const mergedSettings: WorkbenchSettings = {
+      ...DEFAULT_SETTINGS,
+      ...restored.settings,
+      cleanupPolicy: normalizeCleanupPolicy(restored.settings?.cleanupPolicy),
+    };
+    // Run safe startup auto-cleanup without interrupting paused/queued jobs unexpectedly
+    const startupCleaned = applyAutoClearPolicy(
+      restored.jobs,
+      mergedSettings.cleanupPolicy,
+      Date.now()
+    );
+    const nextSelected =
+      restored.selectedJobId && startupCleaned.jobs.some((j) => j.id === restored.selectedJobId)
+        ? restored.selectedJobId
+        : startupCleaned.jobs[0]?.id ?? null;
+
     return {
-      settings: { ...DEFAULT_SETTINGS, ...restored.settings },
-      jobs: restored.jobs,
-      selectedJobId: restored.selectedJobId,
+      settings: mergedSettings,
+      jobs: startupCleaned.jobs,
+      selectedJobId: nextSelected,
       customPresets: restored.customPresets ?? [],
       watchFolderRules: restored.watchFolderRules ?? [],
     };
@@ -97,11 +144,60 @@ export default function App() {
     jobId: string;
     targetPresetId: PresetId;
   } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<PendingDeleteState | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   // Store browser-uploaded raw File instances & image preview URLs outside JSON AST
   const rawFilesRef = useRef<Record<string, File>>({});
   const [filePreviewUrls, setFilePreviewUrls] = useState<Record<string, string>>({});
+  const filePreviewUrlsRef = useRef<Record<string, string>>({});
+  filePreviewUrlsRef.current = filePreviewUrls;
+
+  const storageSummary = useMemo(() => getBatchStorageSummary(jobs), [jobs]);
+
+  const buildCleanupHooks = useCallback((): CleanupExecutionHooks => {
+    return {
+      revokeObjectUrl: (url) => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
+      },
+      releaseMemoryFile: (jobId) => {
+        delete rawFilesRef.current[jobId];
+        const preview = filePreviewUrlsRef.current[jobId];
+        if (preview) {
+          try {
+            URL.revokeObjectURL(preview);
+          } catch {
+            // ignore
+          }
+          setFilePreviewUrls((prev) => {
+            if (!(jobId in prev)) return prev;
+            const next = { ...prev };
+            delete next[jobId];
+            return next;
+          });
+        }
+      },
+      deleteStagedRef: (ref, job) => {
+        if (ref.objectUrl) {
+          try {
+            URL.revokeObjectURL(ref.objectUrl);
+          } catch {
+            // ignore
+          }
+        }
+        if (ref.backend === 'opfs' && ref.storageKey) {
+          void deleteBrowserOpfsEntry(ref.storageKey);
+        }
+        if (ref.backend === 'memory-file') {
+          delete rawFilesRef.current[job.id];
+        }
+      },
+    };
+  }, []);
 
   const showNotice = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -133,9 +229,44 @@ export default function App() {
   // Cleanup preview object URLs on unmount
   useEffect(() => {
     return () => {
-      Object.values(filePreviewUrls).forEach((url) => URL.revokeObjectURL(url));
+      Object.values(filePreviewUrlsRef.current).forEach((url) => URL.revokeObjectURL(url));
     };
-  }, [filePreviewUrls]);
+  }, []);
+
+  // Auto-clear & auto-cleanup policy engine (runs safely without disturbing active jobs)
+  useEffect(() => {
+    const policy = settings.cleanupPolicy;
+    if (
+      jobs.length === 0 ||
+      (!policy.autoClearCompleted && !policy.autoClearFailed && !policy.autoCleanupTempFiles)
+    ) {
+      return;
+    }
+
+    const runCleanupTick = () => {
+      setJobs((prevJobs) => {
+        const res = applyAutoClearPolicy(prevJobs, policy, Date.now(), buildCleanupHooks());
+        const clearedCount = res.clearedCompletedIds.length + res.clearedFailedIds.length;
+        if (clearedCount === 0 && res.purgedRefs.length === 0) {
+          return prevJobs;
+        }
+        if (selectedJobId && !res.jobs.some((j) => j.id === selectedJobId)) {
+          setSelectedJobId(res.jobs[0]?.id ?? null);
+        }
+        if (clearedCount > 0) {
+          showNotice(
+            `Auto-cleared ${clearedCount} finished ${clearedCount === 1 ? 'job' : 'jobs'}`
+          );
+        } else if (res.purgedRefs.length > 0 && res.freedBytes > 0) {
+          showNotice(`Auto-cleaned ${formatBytes(res.freedBytes)} of temporary staged files`);
+        }
+        return res.jobs;
+      });
+    };
+
+    const timer = window.setInterval(runCleanupTick, 2000);
+    return () => window.clearInterval(timer);
+  }, [jobs.length, settings.cleanupPolicy, buildCleanupHooks, selectedJobId, showNotice]);
 
   // Multi-stage DAG execution loop powered by ConversionEngineAdapter
   const activeExecutionCount = useMemo(
@@ -238,7 +369,11 @@ export default function App() {
 
         rawFilesRef.current[id] = file;
         if (probe.mediaKind === 'image') {
-          newPreviews[id] = URL.createObjectURL(file);
+          const previewUrl = URL.createObjectURL(file);
+          newPreviews[id] = previewUrl;
+          if (job.stagedMedia && job.stagedMedia.length > 0) {
+            job.stagedMedia[0] = { ...job.stagedMedia[0], objectUrl: previewUrl };
+          }
         }
         created.push(job);
       }
@@ -481,16 +616,137 @@ export default function App() {
     showNotice('Paused active batch jobs');
   }, [showNotice]);
 
+  const executeDeleteJobs = useCallback(
+    (jobIds: string[], deleteMode: DeleteMode) => {
+      if (jobIds.length === 0) return;
+      const hooks = buildCleanupHooks();
+      // Always revoke preview URLs for removed jobs even in history-only mode
+      for (const id of jobIds) {
+        const preview = filePreviewUrlsRef.current[id];
+        if (preview) {
+          hooks.revokeObjectUrl?.(preview);
+        }
+      }
+      setFilePreviewUrls((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const id of jobIds) {
+          if (id in next) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      let removedCount = 0;
+      let freedBytes = 0;
+      setJobs((prev) => {
+        const res = deleteJobsWithMode(prev, jobIds, deleteMode, hooks);
+        removedCount = res.removedJobs.length;
+        freedBytes = res.freedBytes;
+        if (selectedJobId && !res.remainingJobs.some((j) => j.id === selectedJobId)) {
+          setSelectedJobId(res.remainingJobs[0]?.id ?? null);
+        }
+        return res.remainingJobs;
+      });
+
+      if (removedCount > 0) {
+        if (deleteMode === 'history-and-file') {
+          showNotice(
+            `Deleted ${removedCount} ${removedCount === 1 ? 'item' : 'items'} and removed staged files (${formatBytes(freedBytes)} freed)`
+          );
+        } else {
+          showNotice(
+            `Removed ${removedCount} ${removedCount === 1 ? 'item' : 'items'} from list (history only)`
+          );
+        }
+      }
+    },
+    [buildCleanupHooks, selectedJobId, showNotice]
+  );
+
   const handleClearCompleted = useCallback(() => {
-    setJobs((prev) => prev.filter((j) => j.status !== 'Completed'));
-    showNotice('Cleared completed jobs from queue');
-  }, [showNotice]);
+    const modeForClear: DeleteMode = settings.cleanupPolicy.retainOutputs
+      ? 'history-only'
+      : 'history-and-file';
+    const hooks = buildCleanupHooks();
+    let removed = 0;
+    setJobs((prev) => {
+      const res = clearJobsByStatus(prev, ['Completed'], modeForClear, hooks);
+      removed = res.removedJobs.length;
+      if (selectedJobId && !res.remainingJobs.some((j) => j.id === selectedJobId)) {
+        setSelectedJobId(res.remainingJobs[0]?.id ?? null);
+      }
+      return res.remainingJobs;
+    });
+    if (removed > 0) {
+      showNotice(
+        `Cleared ${removed} completed ${removed === 1 ? 'job' : 'jobs'} (${
+          modeForClear === 'history-only' ? 'outputs retained' : 'including staged files'
+        })`
+      );
+    }
+  }, [buildCleanupHooks, selectedJobId, settings.cleanupPolicy.retainOutputs, showNotice]);
+
+  const handleClearFailed = useCallback(() => {
+    const hooks = buildCleanupHooks();
+    let removed = 0;
+    setJobs((prev) => {
+      const res = clearJobsByStatus(prev, ['Failed', 'Cancelled'], 'history-only', hooks);
+      removed = res.removedJobs.length;
+      if (selectedJobId && !res.remainingJobs.some((j) => j.id === selectedJobId)) {
+        setSelectedJobId(res.remainingJobs[0]?.id ?? null);
+      }
+      return res.remainingJobs;
+    });
+    if (removed > 0) {
+      showNotice(`Cleared ${removed} failed/cancelled ${removed === 1 ? 'job' : 'jobs'}`);
+    }
+  }, [buildCleanupHooks, selectedJobId, showNotice]);
+
+  const handlePurgeTempCache = useCallback(() => {
+    const hooks = buildCleanupHooks();
+    let purgedCount = 0;
+    let freed = 0;
+    setJobs((prev) => {
+      const res = purgeTempAndCache(prev, settings.cleanupPolicy, Date.now(), hooks, {
+        forceAllNonActiveTemp: true,
+      });
+      purgedCount = res.purgedRefs.length;
+      freed = res.freedBytes;
+      return res.jobs;
+    });
+    if (purgedCount > 0) {
+      showNotice(
+        `Purged ${purgedCount} temporary cached ${purgedCount === 1 ? 'file' : 'files'} (${formatBytes(freed)} freed)`
+      );
+    } else {
+      showNotice('No idle temporary or cached files to purge');
+    }
+  }, [buildCleanupHooks, settings.cleanupPolicy, showNotice]);
 
   const handleClearQueue = useCallback(() => {
-    setJobs([]);
-    setSelectedJobId(null);
-    showNotice('Cleared batch queue');
-  }, [showNotice]);
+    if (jobs.length === 0) return;
+    const summary = getBatchStorageSummary(jobs);
+    const hasActive = jobs.some(isJobActive);
+    if (summary.deletableJobCount > 0 || hasActive) {
+      setPendingDelete({
+        jobIds: jobs.map((j) => j.id),
+        mode: 'choose',
+        title: `Clear All ${jobs.length} Queue Items?`,
+        description: `Choose whether to remove all ${jobs.length} entries from your queue history only, or also delete ${formatBytes(summary.totalBytes)} of staged browser/cache/output files.`,
+        confirmLabel: 'Remove & Delete Stored Files',
+        secondaryLabel: 'Remove from List (History Only)',
+        showScopeNotice: true,
+      });
+      return;
+    }
+    executeDeleteJobs(
+      jobs.map((j) => j.id),
+      'history-only'
+    );
+  }, [executeDeleteJobs, jobs]);
 
   const handleToggleJobRun = useCallback((jobId: string) => {
     setJobs((prev) =>
@@ -598,33 +854,72 @@ export default function App() {
     });
   }, []);
 
-  const handleCancelOrRemoveJob = useCallback(
+  const handleCancelJob = useCallback(
     (jobId: string) => {
-      setJobs((prev) => {
-        const target = prev.find((j) => j.id === jobId);
-        if (target && (target.status === 'Processing' || target.status === 'Analyzing')) {
-          return prev.map((j) =>
-            j.id === jobId
-              ? {
-                  ...j,
-                  status: 'Cancelled',
-                  telemetry: {
-                    ...j.telemetry,
-                    activeStageLabel: 'Cancelled',
-                    logs: appendJobLog(j.telemetry.logs, 'warn', 'Job cancelled by user.'),
-                  },
-                }
-              : j
-          );
-        }
-        const remaining = prev.filter((j) => j.id !== jobId);
-        if (selectedJobId === jobId) {
-          setSelectedJobId(remaining[0]?.id ?? null);
-        }
-        return remaining;
-      });
+      setJobs((prev) => cancelJobsById(prev, [jobId]));
+      showNotice('Cancelled active job');
     },
-    [selectedJobId]
+    [showNotice]
+  );
+
+  const handleDuplicateJob = useCallback(
+    (jobId: string) => {
+      const target = jobs.find((j) => j.id === jobId);
+      if (!target) return;
+      const newId = `job-dup-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+      const dup = duplicateJob(target, newId);
+      if (rawFilesRef.current[jobId]) {
+        rawFilesRef.current[newId] = rawFilesRef.current[jobId];
+      }
+      setJobs((prev) => {
+        const idx = prev.findIndex((j) => j.id === jobId);
+        const next = [...prev];
+        next.splice(idx >= 0 ? idx + 1 : 0, 0, dup);
+        return next;
+      });
+      setSelectedJobId(newId);
+      showNotice(`Duplicated "${target.filename}"`);
+    },
+    [jobs, showNotice]
+  );
+
+  const handleRequestDeleteJob = useCallback(
+    (jobId: string, preferredMode?: DeleteMode) => {
+      const target = jobs.find((j) => j.id === jobId);
+      if (!target) return;
+
+      // In-flight job: first cancel cleanly unless explicitly deleting
+      if (isJobActive(target) && !preferredMode) {
+        setJobs((prev) => cancelJobsById(prev, [jobId]));
+        showNotice(`Cancelled active job "${target.filename}"`);
+        return;
+      }
+
+      if (preferredMode === 'history-only' && !isJobActive(target)) {
+        executeDeleteJobs([jobId], 'history-only');
+        return;
+      }
+
+      const staged = getJobStagedSummary(target);
+      if (staged.hasDeletableStoredMedia || isJobActive(target)) {
+        setPendingDelete({
+          jobIds: [jobId],
+          mode: preferredMode === 'history-and-file' ? 'history-and-file' : 'choose',
+          title: `Delete "${target.filename}"?`,
+          description:
+            staged.totalBytes > 0
+              ? `Tracked storage: ${formatBytes(staged.totalBytes)} (${staged.scopeLabel}). Choose whether to remove this entry from the list only or also delete its stored/staged files.`
+              : `This item has active/staged media (${staged.scopeLabel}). Choose how you want to remove it.`,
+          confirmLabel: 'Remove & Delete Stored File',
+          secondaryLabel: 'Remove from List (History Only)',
+          showScopeNotice: true,
+        });
+        return;
+      }
+
+      executeDeleteJobs([jobId], 'history-only');
+    },
+    [executeDeleteJobs, jobs, showNotice]
   );
 
   const handleSetJobDependency = useCallback(
@@ -677,19 +972,76 @@ export default function App() {
     [settings.defaultHwAccel, settings.outputNamingPattern, showNotice]
   );
 
-  const handleBulkRemoveJobs = useCallback(
-    (jobIds: string[]) => {
+  const handleBulkApplyHwAccel = useCallback(
+    (jobIds: string[], hwAccel: HwAccelMode) => {
       const idSet = new Set(jobIds);
-      setJobs((prev) => {
-        const remaining = prev.filter((j) => !idSet.has(j.id));
-        if (selectedJobId && idSet.has(selectedJobId)) {
-          setSelectedJobId(remaining[0]?.id ?? null);
-        }
-        return remaining;
-      });
-      showNotice(`Removed ${jobIds.length} selected items from queue`);
+      setJobs((prev) =>
+        prev.map((j) =>
+          idSet.has(j.id)
+            ? updateJobWithProEdit(
+                j,
+                (d) => ({ ...d, video: { ...d.video, hwAccel } }),
+                settings.defaultHwAccel,
+                settings.outputNamingPattern
+              )
+            : j
+        )
+      );
+      showNotice(`Applied ${hwAccel.toUpperCase()} hardware setting to ${jobIds.length} selected items`);
     },
-    [selectedJobId, showNotice]
+    [settings.defaultHwAccel, settings.outputNamingPattern, showNotice]
+  );
+
+  const handleBulkRetryJobs = useCallback(
+    (jobIds: string[]) => {
+      let count = 0;
+      setJobs((prev) => {
+        const res = retryJobsById(prev, jobIds);
+        count = res.retriedCount;
+        return res.jobs;
+      });
+      if (count > 0) {
+        showNotice(`Retrying ${count} selected ${count === 1 ? 'job' : 'jobs'}`);
+      } else {
+        showNotice('Selected jobs are already running');
+      }
+    },
+    [showNotice]
+  );
+
+  const handleBulkDeleteJobs = useCallback(
+    (jobIds: string[], deleteMode: DeleteMode) => {
+      if (jobIds.length === 0) return;
+      const targets = jobs.filter((j) => jobIds.includes(j.id));
+      const hasActive = targets.some(isJobActive);
+      const summary = getBatchStorageSummary(targets);
+
+      if (deleteMode === 'history-and-file' || hasActive) {
+        setPendingDelete({
+          jobIds,
+          mode: deleteMode,
+          title:
+            deleteMode === 'history-and-file'
+              ? `Delete ${targets.length} Items + Stored Files?`
+              : `Remove ${targets.length} Items (Includes Active Job)?`,
+          description:
+            deleteMode === 'history-and-file'
+              ? `This will remove ${targets.length} selected entries and delete ${formatBytes(summary.totalBytes)} of tracked staged/cached/output media.`
+              : `${targets.length} selected items include an active conversion. Removing them will stop execution and remove their queue entries.`,
+          confirmLabel:
+            deleteMode === 'history-and-file'
+              ? 'Delete History + Stored Files'
+              : 'Remove Selected',
+          secondaryLabel:
+            deleteMode === 'history-and-file' ? 'Delete History Only' : undefined,
+          showScopeNotice: deleteMode === 'history-and-file',
+        });
+        return;
+      }
+
+      executeDeleteJobs(jobIds, 'history-only');
+    },
+    [executeDeleteJobs, jobs]
   );
 
   const handleSaveCustomPreset = useCallback(
@@ -835,11 +1187,24 @@ export default function App() {
             onStartAll={handleStartAll}
             onPauseAll={handlePauseAll}
             onClearCompleted={handleClearCompleted}
+            onClearFailed={handleClearFailed}
             onToggleJobRun={handleToggleJobRun}
             onMoveJobToTop={handleMoveJobToTop}
-            onCancelOrRemoveJob={handleCancelOrRemoveJob}
+            onCancelOrRemoveJob={handleRequestDeleteJob}
             onRetryJob={handleRetryJob}
             onDownloadJob={handleDownloadJob}
+            autoCleanupTempFiles={settings.cleanupPolicy.autoCleanupTempFiles}
+            onToggleAutoCleanupTempFiles={(enabled) => {
+              setSettings((prev) => ({
+                ...prev,
+                cleanupPolicy: { ...prev.cleanupPolicy, autoCleanupTempFiles: enabled },
+              }));
+              showNotice(
+                enabled
+                  ? 'Auto-Clean Temp Files enabled'
+                  : 'Auto-Clean Temp Files paused'
+              );
+            }}
             filePreviewUrls={filePreviewUrls}
           />
         ) : (
@@ -849,6 +1214,7 @@ export default function App() {
             phase2TargetOs={settings.phase2TargetOs}
             customPresets={customPresets}
             watchFolderRules={watchFolderRules}
+            storageSummary={storageSummary}
             onSelectJob={setSelectedJobId}
             onProEdit={handleProEdit}
             onRequestResetPreset={handleRequestResetPreset}
@@ -856,6 +1222,9 @@ export default function App() {
             onAddFiles={handleAddFiles}
             onAddUrls={handleAddUrls}
             onClearQueue={handleClearQueue}
+            onClearCompleted={handleClearCompleted}
+            onClearFailed={handleClearFailed}
+            onPurgeTempCache={handlePurgeTempCache}
             onStartAll={handleStartAll}
             onPauseAll={handlePauseAll}
             onReorderJobs={handleReorderJobs}
@@ -863,8 +1232,13 @@ export default function App() {
             onOpenDagView={() => setWorkspaceTab('dag')}
             onDownloadJob={handleDownloadJob}
             onRetryJob={handleRetryJob}
+            onCancelJob={handleCancelJob}
+            onDuplicateJob={handleDuplicateJob}
+            onRequestDeleteJob={handleRequestDeleteJob}
             onBulkApplyPreset={handleBulkApplyPreset}
-            onBulkRemoveJobs={handleBulkRemoveJobs}
+            onBulkApplyHwAccel={handleBulkApplyHwAccel}
+            onBulkRetryJobs={handleBulkRetryJobs}
+            onBulkDeleteJobs={handleBulkDeleteJobs}
             onSaveCustomPreset={handleSaveCustomPreset}
             onApplyCustomPreset={handleApplyCustomPreset}
             onDeleteCustomPreset={handleDeleteCustomPreset}
@@ -929,7 +1303,9 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        storageSummary={storageSummary}
         onChange={setSettings}
+        onPurgeTempCache={handlePurgeTempCache}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -944,6 +1320,34 @@ export default function App() {
         confirmLabel="Reset to Preset"
         onConfirm={confirmPresetReset}
         onCancel={() => setPendingReset(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        variant="danger"
+        title={pendingDelete?.title ?? 'Delete Item?'}
+        description={pendingDelete?.description ?? ''}
+        scopeNotice={pendingDelete?.showScopeNotice ? BROWSER_DELETE_SCOPE_NOTICE : undefined}
+        confirmLabel={pendingDelete?.confirmLabel ?? 'Delete'}
+        secondaryLabel={pendingDelete?.secondaryLabel}
+        onSecondary={
+          pendingDelete?.secondaryLabel
+            ? () => {
+                const ids = pendingDelete.jobIds;
+                setPendingDelete(null);
+                executeDeleteJobs(ids, 'history-only');
+              }
+            : undefined
+        }
+        onConfirm={() => {
+          if (!pendingDelete) return;
+          const ids = pendingDelete.jobIds;
+          const resolvedMode: DeleteMode =
+            pendingDelete.mode === 'history-only' ? 'history-only' : 'history-and-file';
+          setPendingDelete(null);
+          executeDeleteJobs(ids, resolvedMode);
+        }}
+        onCancel={() => setPendingDelete(null)}
       />
     </div>
   );

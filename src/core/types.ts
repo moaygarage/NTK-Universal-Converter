@@ -419,6 +419,37 @@ export interface JobTelemetry {
   logs: JobLogEntry[];
 }
 
+export type DeleteMode = 'history-only' | 'history-and-file';
+
+export type StagedMediaBackend =
+  | 'memory-file'
+  | 'opfs'
+  | 'indexeddb'
+  | 'output-blob'
+  | 'companion-native';
+
+export interface StagedMediaRef {
+  id: string;
+  role: 'source-temp' | 'intermediate-chunk' | 'output-artifact';
+  backend: StagedMediaBackend;
+  label: string;
+  byteSize: number;
+  createdAt: number;
+  objectUrl?: string | null;
+  storageKey?: string | null;
+  nativePath?: string | null;
+}
+
+export interface CleanupPolicySpec {
+  autoClearCompleted: boolean;
+  autoClearDelaySec: number; // 0 = immediate on completion
+  autoClearFailed: boolean;
+  autoCleanupTempFiles: boolean;
+  maxTempAgeHours: number;
+  maxStorageMb: number;
+  retainOutputs: boolean; // default true
+}
+
 /**
  * Canonical Single Source of Truth AST (`schemaVersion: "2.0.0"`)
  * Shared between Phase 1 Web workbench and Phase 2 Rust (`ntk-core`) export.
@@ -450,6 +481,8 @@ export interface ConversionJobState {
   telemetry: JobTelemetry;
   /** True when a real browser File object is loaded in memory for client-side conversion */
   hasBrowserFile?: boolean;
+  /** Tracked browser memory/OPFS/IndexedDB/output/companion file references for safe cleanup */
+  stagedMedia?: StagedMediaRef[];
 }
 
 export interface CustomUserPreset {
@@ -506,4 +539,5 @@ export interface WorkbenchSettings {
   destinationDir: string;
   phase2TargetOs: 'windows-x86_64' | 'linux-x86_64' | 'android-arm64';
   autoAnalyzeOnDrop: boolean;
+  cleanupPolicy: CleanupPolicySpec;
 }

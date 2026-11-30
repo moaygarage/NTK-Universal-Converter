@@ -1147,6 +1147,38 @@ pub struct MediaProbeMetadata {
     pub color_space: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeleteMode {
+    HistoryOnly,
+    HistoryAndFile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedMediaRef {
+    pub id: String,
+    pub role: String,
+    pub backend: String,
+    pub label: String,
+    pub byte_size: u64,
+    pub created_at: u64,
+    pub storage_key: Option<String>,
+    pub native_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupPolicySpec {
+    pub auto_clear_completed: bool,
+    pub auto_clear_delay_sec: u32,
+    pub auto_clear_failed: bool,
+    pub auto_cleanup_temp_files: bool,
+    pub max_temp_age_hours: u32,
+    pub max_storage_mb: u32,
+    pub retain_outputs: bool,
+}
+
 /// Core Phase 2 execution trait implemented by native Windows/Linux/Android backends.
 pub trait NtkBackendExecutor {
     type Error;
@@ -1155,6 +1187,7 @@ pub trait NtkBackendExecutor {
     fn download_stream(&self, job: &ConversionJobState) -> Result<PathBuf, Self::Error>;
     fn compile_ffmpeg_args(&self, job: &ConversionJobState) -> Vec<String>;
     fn execute_dag(&self, batch: &[ConversionJobState]) -> Result<(), Self::Error>;
+    fn cleanup_job(&self, job: &ConversionJobState, mode: DeleteMode) -> Result<u64, Self::Error>;
 }
 
 /// Manifest deserialization entrypoint for batch (${jobs.length} jobs, lead id: ${leadJson})
