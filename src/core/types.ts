@@ -18,7 +18,8 @@ export type PresetStatus = 'preset' | 'custom-pro';
 export type ExecutionCapability =
   | 'browser-native'
   | 'url-download-pipeline'
-  | 'simulated-dag-pipeline';
+  | 'simulated-dag-pipeline'
+  | 'native-ipc-pipeline';
 
 export type ContainerFormat =
   | 'mp4'

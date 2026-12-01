@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   applyCustomPresetToJob,
   applyPresetToJob,
@@ -24,7 +26,13 @@ import {
   generateRustSpec,
   updateEwmaMetrics,
 } from './compiler';
-import { browserPhase1Adapter } from './adapter';
+import {
+  browserPhase1Adapter,
+  detectRuntimeCapabilities,
+  resolveRuntimeAdapter,
+  type GlobalRuntimeTarget,
+} from './adapter';
+import { buildGoldenFixturesV2 } from './fixtures';
 import { convertSubtitleText } from './probe';
 import {
   deserializeWorkbenchState,
@@ -42,7 +50,7 @@ import {
   retryJobsById,
   selectJobIdsByStatus,
 } from './cleanup';
-import type { ConversionJobState, StagedMediaRef } from './types';
+import type { ConversionJobState, StagedMediaRef, WatchFolderRule } from './types';
 
 function makeTestFixtureJobs(): ConversionJobState[] {
   const hdrVideo = createJobFromProbe(
@@ -399,7 +407,7 @@ test('DAG cycles, EWMA, SRT<->VTT<->ASS conversion, v2.0.0 persistence, and Rust
   assert.ok(rust.includes('pub struct CleanupPolicySpec'));
   assert.ok(rust.includes('pub struct StagedMediaRef'));
   assert.ok(rust.includes('fn download_stream(&self, job: &ConversionJobState)'));
-  assert.ok(rust.includes('fn cleanup_job(&self, job: &ConversionJobState, mode: DeleteMode)'));
+  assert.ok(rust.includes('fn delete_job_media(&self, job: &ConversionJobState, mode: DeleteMode)'));
 });
 
 test('v1.0.0 -> v2.0.0 migration preserves presetStatus & customizedBranches, and custom presets / extended CLI work cleanly', () => {
@@ -713,3 +721,230 @@ test('auto-clear and temp/cache cleanup policies protect in-flight jobs and reta
   // In-flight job STILL untouched
   assert.equal(budgetRes.jobs.find((j) => j.id === runningJob.id)?.stagedMedia?.length, 1);
 });
+
+test('runtime capability detection and native IPC adapter delegate cleanly for browser, Tauri v2, and Android UniFFI', async () => {
+  const [sampleJob] = makeTestFixtureJobs();
+
+  // 1. Standalone browser fallback
+  const browserCaps = detectRuntimeCapabilities({});
+  assert.equal(browserCaps.kind, 'browser-standalone');
+  assert.equal(browserCaps.isNative, false);
+  assert.equal(browserCaps.supportsHostFileDeletion, false);
+  const browserAdapter = resolveRuntimeAdapter({});
+  assert.equal(browserAdapter.id, browserPhase1Adapter.id);
+
+  // 2. Tauri v2 desktop runtime via window.__TAURI_INTERNALS__.invoke
+  const tauriCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+  const tauriGlobal: GlobalRuntimeTarget = {
+    __TAURI_INTERNALS__: {
+      invoke: async <T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        tauriCalls.push({ cmd, args });
+        switch (cmd) {
+          case 'ntk_probe_local_file':
+            return sampleJob.probe as T;
+          case 'ntk_inspect_url':
+            return { entries: [], invalidLines: [] } as T;
+          case 'ntk_enqueue_job':
+            return { accepted: true, jobId: sampleJob.id, status: 'Processing' } as T;
+          case 'ntk_cancel_job':
+            return { cancelled: true } as T;
+          case 'ntk_delete_job_media':
+            return { deletedPaths: ['/exports/clip_hdr.mp4'], freedBytes: 12_345_678 } as T;
+          case 'ntk_purge_temp_storage':
+            return { purgedCount: 2, freedBytes: 8_000_000 } as T;
+          case 'ntk_register_watch_folder':
+            return { registered: true, ruleId: 'wf-1' } as T;
+          case 'ntk_unregister_watch_folder':
+            return { removed: true } as T;
+          case 'ntk_export_artifact':
+            return { filename: sampleJob.outputFilename, mode: 'native-binary' } as T;
+          default:
+            throw new Error(`Unexpected Tauri command: ${cmd}`);
+        }
+      },
+    },
+  };
+
+  const tauriCaps = detectRuntimeCapabilities(tauriGlobal);
+  assert.equal(tauriCaps.kind, 'tauri-desktop');
+  assert.equal(tauriCaps.isNative, true);
+  assert.equal(tauriCaps.supportsWatchFolders, true);
+  assert.equal(tauriCaps.supportsHostFileDeletion, true);
+
+  const tauriAdapter = resolveRuntimeAdapter(tauriGlobal);
+  assert.equal(tauriAdapter.getCapability(sampleJob).mode, 'native-ipc-pipeline');
+
+  const probed = await tauriAdapter.probeLocalFile({ name: 'clip_hdr.mov', size: 1000 });
+  assert.equal(probed.width, 3840);
+
+  await tauriAdapter.inspectUrl('https://example.com/video.mp4');
+  const enq = await tauriAdapter.enqueueJob(sampleJob);
+  assert.equal(enq.accepted, true);
+  assert.equal(enq.status, 'Processing');
+
+  const can = await tauriAdapter.cancelJob(sampleJob.id);
+  assert.equal(can.cancelled, true);
+
+  // history-only must NOT invoke native host file deletion
+  const delHistoryOnly = await tauriAdapter.deleteJob(sampleJob, 'history-only');
+  assert.equal(delHistoryOnly.freedBytes, 0);
+  assert.ok(!tauriCalls.some((c) => c.cmd === 'ntk_delete_job_media'));
+
+  // history-and-file MUST invoke native host file deletion
+  const delFull = await tauriAdapter.deleteJob(sampleJob, 'history-and-file');
+  assert.ok(delFull.deletedPaths.includes('/exports/clip_hdr.mp4'));
+  assert.equal(delFull.freedBytes, 12_345_678);
+
+  const purgeRes = await tauriAdapter.purgeTempStorage([sampleJob], DEFAULT_CLEANUP_POLICY);
+  assert.equal(purgeRes.freedBytes, 8_000_000);
+
+  const watchRule: WatchFolderRule = {
+    id: 'wf-1',
+    name: 'Camera Ingest',
+    watchDir: '~/Inbox',
+    outputDir: '~/Exports',
+    fileGlob: '*.mov',
+    targetPresetId: 'best-universal-video',
+    customPresetId: null,
+    deleteSourceOnSuccess: false,
+    enabled: true,
+  };
+  const regRes = await tauriAdapter.registerWatchFolder(watchRule);
+  assert.equal(regRes.registered, true);
+  const unregRes = await tauriAdapter.unregisterWatchFolder('wf-1');
+  assert.equal(unregRes.removed, true);
+
+  const exported = await tauriAdapter.exportJobOutput(sampleJob);
+  assert.equal(exported.mode, 'native-binary');
+
+  const invokedCmds = tauriCalls.map((c) => c.cmd);
+  assert.deepEqual(invokedCmds, [
+    'ntk_probe_local_file',
+    'ntk_inspect_url',
+    'ntk_enqueue_job',
+    'ntk_cancel_job',
+    'ntk_delete_job_media',
+    'ntk_purge_temp_storage',
+    'ntk_register_watch_folder',
+    'ntk_unregister_watch_folder',
+    'ntk_export_artifact',
+  ]);
+
+  // 3. Android Kotlin/UniFFI WebView bridge
+  let androidDeleted = false;
+  const androidGlobal: GlobalRuntimeTarget = {
+    __NTK_NATIVE_BRIDGE__: {
+      runtime: 'android-uniffi',
+      deleteJobMedia: async () => {
+        androidDeleted = true;
+        return { deletedPaths: ['/storage/emulated/0/Movies/out.mp4'], freedBytes: 4_000_000 };
+      },
+    },
+  };
+  const androidCaps = detectRuntimeCapabilities(androidGlobal);
+  assert.equal(androidCaps.kind, 'android-uniffi');
+  assert.equal(androidCaps.label, 'Android · UniFFI');
+  assert.equal(androidCaps.supportsWatchFolders, false);
+  const androidAdapter = resolveRuntimeAdapter(androidGlobal);
+  const androidDel = await androidAdapter.deleteJobMedia(sampleJob, 'history-and-file');
+  assert.equal(androidDeleted, true);
+  assert.ok(androidDel.deletedPaths.includes('/storage/emulated/0/Movies/out.mp4'));
+});
+
+test('static specs/ golden_fixtures_v2.json and ntk_core_spec.rs stay 1:1 synchronized with AST v2.0.0', () => {
+  const specsDir = path.resolve(process.cwd(), 'specs');
+  const fixturesPath = path.join(specsDir, 'golden_fixtures_v2.json');
+  const rustSpecPath = path.join(specsDir, 'ntk_core_spec.rs');
+
+  assert.ok(fs.existsSync(fixturesPath), 'Expected specs/golden_fixtures_v2.json to exist');
+  assert.ok(fs.existsSync(rustSpecPath), 'Expected specs/ntk_core_spec.rs to exist');
+
+  const diskFixturesRaw = fs.readFileSync(fixturesPath, 'utf8').trim();
+  const generatedFixtures = buildGoldenFixturesV2();
+  const generatedFixturesRaw = JSON.stringify(generatedFixtures, null, 2).trim();
+  assert.equal(
+    diskFixturesRaw,
+    generatedFixturesRaw,
+    'specs/golden_fixtures_v2.json must match buildGoldenFixturesV2() byte-for-byte'
+  );
+
+  assert.equal(generatedFixtures.schemaVersion, '2.0.0');
+  assert.equal(generatedFixtures.jobs.length, 7);
+
+  const expectedFixtureIds = [
+    'fixture-local-video-4k-hdr',
+    'fixture-url-playlist-stream',
+    'fixture-target-size-compress',
+    'fixture-edit-watermark-gif',
+    'fixture-audio-voice-clean',
+    'fixture-subtitle-ops-ass',
+    'fixture-dag-dependent-mobile',
+  ];
+  assert.deepEqual(
+    generatedFixtures.jobs.map((j) => j.id),
+    expectedFixtureIds
+  );
+
+  // Every golden fixture must pass schemaVersion 2.0.0, have 0 fatal validation errors, and compile cleanly to CLI
+  for (const job of generatedFixtures.jobs) {
+    assert.equal(job.schemaVersion, '2.0.0');
+    const fatalIssues = validateJobAst(job).filter((i) => i.severity === 'error');
+    assert.equal(
+      fatalIssues.length,
+      0,
+      `Golden fixture ${job.id} has unexpected fatal validation error: ${fatalIssues[0]?.title}`
+    );
+    const cli = compileJobToCli(job);
+    assert.ok(cli.trim().length > 20, `Golden fixture ${job.id} failed to compile CLI`);
+  }
+
+  // Verify DAG dependency links cleanly to an earlier fixture with no cycles
+  const dagJob = generatedFixtures.jobs.find((j) => j.id === 'fixture-dag-dependent-mobile')!;
+  assert.equal(dagJob.dag.dependsOnJobId, 'fixture-local-video-4k-hdr');
+  assert.equal(
+    wouldCreateDependencyCycle(generatedFixtures.jobs, dagJob.id, dagJob.dag.dependsOnJobId),
+    false
+  );
+
+  // Verify specs/ntk_core_spec.rs matches generateRustSpec() and includes all 1:1 structs/aliases/traits
+  const diskRustSpec = fs.readFileSync(rustSpecPath, 'utf8').trim();
+  const generatedRustSpec = generateRustSpec(
+    generatedFixtures.jobs,
+    'windows-x86_64 | linux-x86_64 | android-arm64'
+  ).trim();
+  assert.equal(
+    diskRustSpec,
+    generatedRustSpec,
+    'specs/ntk_core_spec.rs must match generateRustSpec(goldenFixtures, multi-platform) byte-for-byte'
+  );
+
+  const requiredRustSymbols = [
+    'pub const AST_SCHEMA_VERSION: &str = "2.0.0";',
+    'pub struct BatchManifestV2',
+    'pub struct ConversionJobState',
+    'pub struct SourceSpec',
+    'pub struct DownloadSpec',
+    'pub struct CompressorSpec',
+    'pub struct TrimCropRotateSpec',
+    'pub type EditSpec = TrimCropRotateSpec;',
+    'pub struct AudioEnhanceSpec',
+    'pub type AudioToolSpec = AudioEnhanceSpec;',
+    'pub struct SubtitleOpsSpec',
+    'pub type SubtitleToolSpec = SubtitleOpsSpec;',
+    'pub struct ImageBatchSpec',
+    'pub type ImageToolSpec = ImageBatchSpec;',
+    'pub struct SmartToolSpec',
+    'pub struct WatchFolderRule',
+    'pub struct CleanupPolicySpec',
+    'pub struct DagExecutionSpec',
+    'pub struct JobTelemetry',
+    'pub struct ValidationIssue',
+    'pub struct WorkbenchSettings',
+    'pub trait NtkBackendExecutor',
+    'pub fn load_batch_manifest',
+  ];
+  for (const sym of requiredRustSymbols) {
+    assert.ok(diskRustSpec.includes(sym), `specs/ntk_core_spec.rs missing required symbol: ${sym}`);
+  }
+});
+

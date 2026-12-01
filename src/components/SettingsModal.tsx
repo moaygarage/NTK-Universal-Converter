@@ -1,6 +1,5 @@
 import type { CleanupPolicySpec, HwAccelMode, WorkbenchSettings } from '../core/types';
 import type { BatchStorageSummary } from '../core/cleanup';
-import { BROWSER_DELETE_SCOPE_NOTICE } from '../core/cleanup';
 import { formatBytes } from '../core/compiler';
 import { Cpu, FolderOutput, HardDrive, Layers, Trash2, X } from 'lucide-react';
 
@@ -8,6 +7,7 @@ interface SettingsModalProps {
   open: boolean;
   settings: WorkbenchSettings;
   storageSummary: BatchStorageSummary;
+  deleteScopeNotice: string;
   onChange: (next: WorkbenchSettings) => void;
   onPurgeTempCache: () => void;
   onClose: () => void;
@@ -17,6 +17,7 @@ export function SettingsModal({
   open,
   settings,
   storageSummary,
+  deleteScopeNotice,
   onChange,
   onPurgeTempCache,
   onClose,
@@ -263,7 +264,7 @@ export function SettingsModal({
               </div>
 
               <p className="text-[11px] text-[#7f8ca3] leading-relaxed pt-1">
-                {BROWSER_DELETE_SCOPE_NOTICE}
+                {deleteScopeNotice}
               </p>
             </div>
           </div>

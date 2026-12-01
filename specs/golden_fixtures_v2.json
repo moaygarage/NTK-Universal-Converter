@@ -1,0 +1,1806 @@
+{
+  "schemaVersion": "2.0.0",
+  "exportedAt": "2026-11-30T12:00:00.000Z",
+  "phase": "phase-1-web",
+  "targetRuntime": "windows-x86_64 | linux-x86_64 | android-arm64",
+  "jobCount": 7,
+  "customPresets": [],
+  "watchFolderRules": [
+    {
+      "id": "watch-fixture-camera-ingest",
+      "name": "Camera Card Auto-Ingest",
+      "watchDir": "~/Incoming_Footage",
+      "outputDir": "~/NTK_Exports/WebReady",
+      "fileGlob": "*.{mov,mkv,mp4}",
+      "targetPresetId": "best-universal-video",
+      "customPresetId": null,
+      "deleteSourceOnSuccess": false,
+      "enabled": true
+    }
+  ],
+  "jobs": [
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-local-video-4k-hdr",
+      "filename": "studio_master_4k_hdr.mov",
+      "sourcePath": "/media/ingest/studio_master_4k_hdr.mov",
+      "outputFilename": "studio_master_4k_hdr_best_universal_video.mp4",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "studio",
+      "source": {
+        "kind": "local-file",
+        "url": null,
+        "platformHint": null,
+        "isPlaylist": false,
+        "playlistIndex": null,
+        "playlistTitle": null,
+        "title": "studio_master_4k_hdr",
+        "uploader": null,
+        "availableQualities": [],
+        "availableSubtitleLangs": [
+          "eng"
+        ],
+        "download": null
+      },
+      "probe": {
+        "mediaKind": "video",
+        "container": "mov",
+        "fileSizeBytes": 1450000000,
+        "durationSec": 180,
+        "videoCodec": "hevc",
+        "audioCodec": "pcm_s24le",
+        "width": 3840,
+        "height": 2160,
+        "fps": 60,
+        "audioChannels": 2,
+        "audioSampleRate": 48000,
+        "colorSpace": "BT.2020nc / PQ",
+        "bitDepth": 10,
+        "isHdr": true,
+        "hdrFormat": "HDR10 (SMPTE ST 2084)",
+        "subtitleTracks": [
+          {
+            "index": 0,
+            "language": "eng",
+            "codec": "mov_text",
+            "title": "English CC"
+          }
+        ],
+        "bitrateKbps": 64000
+      },
+      "basePresetId": "best-universal-video",
+      "presetStatus": "preset",
+      "customizedBranches": [],
+      "container": "mp4",
+      "video": {
+        "codec": "h264_nvenc",
+        "profile": "high",
+        "hwAccel": "nvenc",
+        "rateControl": "cq",
+        "qualityValue": 19,
+        "bitrateKbps": 10000,
+        "encoderPreset": "p7",
+        "maxWidth": 1920,
+        "maxHeight": 1080,
+        "pixelFormat": "yuv420p",
+        "fps": null,
+        "faststart": true,
+        "toneMap": {
+          "enabled": true,
+          "algorithm": "libplacebo",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": false,
+        "mode": "percent-reduction",
+        "targetSizeMb": null,
+        "reductionPercent": 50,
+        "twoPass": false,
+        "vfr": false
+      },
+      "edit": {
+        "trimEnabled": false,
+        "startSec": 0,
+        "endSec": null,
+        "cropAspect": "none",
+        "cropBox": null,
+        "rotation": 0,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": false,
+        "kind": "text",
+        "text": "NTK Media",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.75,
+        "scalePct": 18,
+        "marginPx": 24
+      },
+      "audio": {
+        "codec": "aac",
+        "channels": 2,
+        "sampleRate": 48000,
+        "bitrateKbps": 192,
+        "loudness": {
+          "enabled": true,
+          "twoPass": true,
+          "targetI": -14,
+          "targetTP": -1,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": false,
+          "noiseFloorDb": -25,
+          "vocalClarity": false,
+          "vocalIsolation": false,
+          "deEsser": false,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "soft-mux",
+        "outputFormat": "srt",
+        "sourceFile": "captions.srt",
+        "trackIndex": 0,
+        "language": "eng",
+        "externalTracks": []
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "none",
+        "chunkDurationSec": 30,
+        "maxParallelWorkers": 2,
+        "nodes": [
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-loudnorm-p1",
+            "kind": "loudness-pass1",
+            "label": "EBU R128 Analysis",
+            "detail": "Pass 1 integrated loudness & true-peak measurement",
+            "enabled": true,
+            "removable": true
+          },
+          {
+            "id": "stage-tonemap",
+            "kind": "filter",
+            "label": "HDR -> SDR Tone-Map",
+            "detail": "libplacebo / Rec.709 perceptual highlight roll-off",
+            "filterOp": "tonemap",
+            "enabled": true,
+            "removable": true
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Transcode Engine",
+            "detail": "Compile streams for .mp4 output",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": null
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for pipeline",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-local-video-4k-hdr-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Ingested studio_master_4k_hdr.mov (MOV) · Preset compiled: best-universal-video"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": []
+    },
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-url-playlist-stream",
+      "filename": "ntkDemo99.mp4",
+      "sourcePath": "https://www.youtube.com/watch?v=ntkDemo99&list=PL_NTK_HANDOFF_01",
+      "outputFilename": "ntkDemo99_url_media_downloader.mp4",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "stream",
+      "source": {
+        "kind": "url-stream",
+        "url": "https://www.youtube.com/watch?v=ntkDemo99&list=PL_NTK_HANDOFF_01",
+        "platformHint": "YouTube",
+        "isPlaylist": true,
+        "playlistIndex": 1,
+        "playlistTitle": "YouTube Playlist (ntkDemo99)",
+        "title": "YouTube Playlist (ntkDemo99)",
+        "uploader": "YouTube",
+        "availableQualities": [
+          "best",
+          "2160p",
+          "1080p",
+          "720p",
+          "480p",
+          "audio-best"
+        ],
+        "availableSubtitleLangs": [
+          "en",
+          "es",
+          "fr",
+          "de",
+          "ja"
+        ],
+        "download": {
+          "mode": "video-audio",
+          "preferredQuality": "1080p",
+          "formatSelector": "bestvideo[height<=1080]+bestaudio/best",
+          "remuxWhenCompatible": true,
+          "subtitleLangs": [
+            "en",
+            "es"
+          ],
+          "subtitleAction": "embed",
+          "embedChapters": true,
+          "embedThumbnail": true,
+          "outputTemplate": "%(title)s [%(id)s].%(ext)s",
+          "concurrentFragments": 4,
+          "rateLimitKbps": 12000,
+          "cookiesFromBrowser": "none"
+        }
+      },
+      "probe": {
+        "mediaKind": "video",
+        "container": "mp4",
+        "fileSizeBytes": 420000000,
+        "durationSec": 900,
+        "videoCodec": "vp9 / av01",
+        "audioCodec": "opus",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "audioChannels": 2,
+        "audioSampleRate": 48000,
+        "colorSpace": "BT.709",
+        "bitDepth": 8,
+        "isHdr": false,
+        "hdrFormat": null,
+        "subtitleTracks": [
+          {
+            "index": 0,
+            "language": "en",
+            "codec": "vtt",
+            "title": "English"
+          }
+        ],
+        "bitrateKbps": 3800
+      },
+      "basePresetId": "url-media-downloader",
+      "presetStatus": "preset",
+      "customizedBranches": [],
+      "container": "mp4",
+      "video": {
+        "codec": "libx264",
+        "profile": "high",
+        "hwAccel": "auto",
+        "rateControl": "crf",
+        "qualityValue": 20,
+        "bitrateKbps": 8000,
+        "encoderPreset": "medium",
+        "maxWidth": 1920,
+        "maxHeight": 1080,
+        "pixelFormat": "yuv420p",
+        "fps": null,
+        "faststart": true,
+        "toneMap": {
+          "enabled": false,
+          "algorithm": "libplacebo",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": false,
+        "mode": "percent-reduction",
+        "targetSizeMb": null,
+        "reductionPercent": 50,
+        "twoPass": false,
+        "vfr": false
+      },
+      "edit": {
+        "trimEnabled": false,
+        "startSec": 0,
+        "endSec": null,
+        "cropAspect": "none",
+        "cropBox": null,
+        "rotation": 0,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": false,
+        "kind": "text",
+        "text": "NTK Media",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.75,
+        "scalePct": 18,
+        "marginPx": 24
+      },
+      "audio": {
+        "codec": "aac",
+        "channels": 2,
+        "sampleRate": 48000,
+        "bitrateKbps": 192,
+        "loudness": {
+          "enabled": false,
+          "twoPass": false,
+          "targetI": -14,
+          "targetTP": -1,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": false,
+          "noiseFloorDb": -25,
+          "vocalClarity": false,
+          "vocalIsolation": false,
+          "deEsser": false,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "soft-mux",
+        "outputFormat": "srt",
+        "sourceFile": "captions.srt",
+        "trackIndex": 0,
+        "language": "en",
+        "externalTracks": []
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "none",
+        "chunkDurationSec": 30,
+        "maxParallelWorkers": 2,
+        "nodes": [
+          {
+            "id": "stage-download",
+            "kind": "download",
+            "label": "Download Stream",
+            "detail": "Fetch remote media, metadata, chapters & requested subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Transcode Engine",
+            "detail": "Compile streams for .mp4 output",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": null
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for stream download",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-url-playlist-stream-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Queued URL stream (YouTube) · Preset compiled: url-media-downloader"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": [
+        {
+          "id": "ref-stream-fixture-url-playlist-stream",
+          "role": "source-temp",
+          "backend": "companion-native",
+          "label": "Stream staging cache (ntkDemo99.mp4)",
+          "byteSize": 420000000,
+          "createdAt": 1764500000000,
+          "objectUrl": null,
+          "storageKey": null,
+          "nativePath": "~/NTK_Exports/.ntk_cache/ntkDemo99.mp4"
+        }
+      ]
+    },
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-target-size-compress",
+      "filename": "conference_keynote_1080p.mkv",
+      "sourcePath": "/media/ingest/conference_keynote_1080p.mkv",
+      "outputFilename": "conference_keynote_1080p_smart_size_compressor.mp4",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "mountain",
+      "source": {
+        "kind": "local-file",
+        "url": null,
+        "platformHint": null,
+        "isPlaylist": false,
+        "playlistIndex": null,
+        "playlistTitle": null,
+        "title": "conference_keynote_1080p",
+        "uploader": null,
+        "availableQualities": [],
+        "availableSubtitleLangs": [],
+        "download": null
+      },
+      "probe": {
+        "mediaKind": "video",
+        "container": "mkv",
+        "fileSizeBytes": 420000000,
+        "durationSec": 600,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "audioChannels": 2,
+        "audioSampleRate": 48000,
+        "colorSpace": "BT.709",
+        "bitDepth": 8,
+        "isHdr": false,
+        "hdrFormat": null,
+        "subtitleTracks": [],
+        "bitrateKbps": 5600
+      },
+      "basePresetId": "smart-size-compressor",
+      "presetStatus": "custom-pro",
+      "customizedBranches": [
+        "compressor"
+      ],
+      "container": "mp4",
+      "video": {
+        "codec": "libx265",
+        "profile": "main",
+        "hwAccel": "cpu-fallback",
+        "rateControl": "crf",
+        "qualityValue": 28,
+        "bitrateKbps": 3200,
+        "encoderPreset": "medium",
+        "maxWidth": null,
+        "maxHeight": null,
+        "pixelFormat": "yuv420p",
+        "fps": null,
+        "faststart": true,
+        "toneMap": {
+          "enabled": false,
+          "algorithm": "libplacebo",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": true,
+        "mode": "target-mb",
+        "targetSizeMb": 25,
+        "reductionPercent": 55,
+        "twoPass": true,
+        "vfr": true
+      },
+      "edit": {
+        "trimEnabled": false,
+        "startSec": 0,
+        "endSec": null,
+        "cropAspect": "none",
+        "cropBox": null,
+        "rotation": 0,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": false,
+        "kind": "text",
+        "text": "NTK Media",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.75,
+        "scalePct": 18,
+        "marginPx": 24
+      },
+      "audio": {
+        "codec": "aac",
+        "channels": 2,
+        "sampleRate": 48000,
+        "bitrateKbps": 128,
+        "loudness": {
+          "enabled": false,
+          "twoPass": false,
+          "targetI": -16,
+          "targetTP": -1.5,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": false,
+          "noiseFloorDb": -25,
+          "vocalClarity": false,
+          "vocalIsolation": false,
+          "deEsser": false,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "none",
+        "outputFormat": "srt",
+        "sourceFile": "",
+        "trackIndex": 0,
+        "language": "eng",
+        "externalTracks": []
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "scene-detect",
+        "chunkDurationSec": 20,
+        "maxParallelWorkers": 4,
+        "nodes": [
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Chunked Parallel Encode",
+            "detail": "Split by scene-detect across worker pool",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": null
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for pipeline",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-target-size-compress-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Ingested conference_keynote_1080p.mkv (MKV) · Preset compiled: smart-size-compressor"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": []
+    },
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-edit-watermark-gif",
+      "filename": "product_teaser_clip.mp4",
+      "sourcePath": "/media/ingest/product_teaser_clip.mp4",
+      "outputFilename": "product_teaser_clip_gif_quick_clip.gif",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "ocean",
+      "source": {
+        "kind": "local-file",
+        "url": null,
+        "platformHint": null,
+        "isPlaylist": false,
+        "playlistIndex": null,
+        "playlistTitle": null,
+        "title": "product_teaser_clip",
+        "uploader": null,
+        "availableQualities": [],
+        "availableSubtitleLangs": [],
+        "download": null
+      },
+      "probe": {
+        "mediaKind": "video",
+        "container": "mp4",
+        "fileSizeBytes": 38000000,
+        "durationSec": 45,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "audioChannels": 2,
+        "audioSampleRate": 48000,
+        "colorSpace": "BT.709",
+        "bitDepth": 8,
+        "isHdr": false,
+        "hdrFormat": null,
+        "subtitleTracks": [],
+        "bitrateKbps": 6750
+      },
+      "basePresetId": "gif-quick-clip",
+      "presetStatus": "custom-pro",
+      "customizedBranches": [
+        "edit.trimCropRotate",
+        "edit.watermark"
+      ],
+      "container": "gif",
+      "video": {
+        "codec": "gif",
+        "profile": "palette",
+        "hwAccel": "cpu-fallback",
+        "rateControl": "crf",
+        "qualityValue": 20,
+        "bitrateKbps": 0,
+        "encoderPreset": "medium",
+        "maxWidth": 480,
+        "maxHeight": 480,
+        "pixelFormat": "rgb24",
+        "fps": 15,
+        "faststart": false,
+        "toneMap": {
+          "enabled": false,
+          "algorithm": "zimg",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": false,
+        "mode": "percent-reduction",
+        "targetSizeMb": null,
+        "reductionPercent": 50,
+        "twoPass": false,
+        "vfr": false
+      },
+      "edit": {
+        "trimEnabled": true,
+        "startSec": 10,
+        "endSec": 18,
+        "cropAspect": "1:1",
+        "cropBox": null,
+        "rotation": 90,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1.25,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": true,
+        "kind": "text",
+        "text": "NTK Preview",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.8,
+        "scalePct": 18,
+        "marginPx": 20
+      },
+      "audio": {
+        "codec": "none",
+        "channels": null,
+        "sampleRate": null,
+        "bitrateKbps": 0,
+        "loudness": {
+          "enabled": false,
+          "twoPass": false,
+          "targetI": -16,
+          "targetTP": -1.5,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": false,
+          "noiseFloorDb": -25,
+          "vocalClarity": false,
+          "vocalIsolation": false,
+          "deEsser": false,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "none",
+        "outputFormat": "srt",
+        "sourceFile": "",
+        "trackIndex": 0,
+        "language": "eng",
+        "externalTracks": []
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "none",
+        "chunkDurationSec": 15,
+        "maxParallelWorkers": 2,
+        "nodes": [
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-edit-geometry",
+            "kind": "filter",
+            "label": "Trim / Crop / Rotate",
+            "detail": "Apply frame-accurate clip range, aspect crop & orientation transform",
+            "filterOp": "edit-geometry",
+            "enabled": true,
+            "removable": true
+          },
+          {
+            "id": "stage-watermark",
+            "kind": "filter",
+            "label": "Watermark Overlay",
+            "detail": "Composite text or logo watermark with opacity & margin rules",
+            "filterOp": "watermark",
+            "enabled": true,
+            "removable": true
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Transcode Engine",
+            "detail": "Compile streams for .gif output",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": null
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for pipeline",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-edit-watermark-gif-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Ingested product_teaser_clip.mp4 (MP4) · Preset compiled: gif-quick-clip"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": []
+    },
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-audio-voice-clean",
+      "filename": "podcast_interview_raw.wav",
+      "sourcePath": "/media/ingest/podcast_interview_raw.wav",
+      "outputFilename": "podcast_interview_raw_audio_extractor_voice.mp3",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "audio",
+      "source": {
+        "kind": "local-file",
+        "url": null,
+        "platformHint": null,
+        "isPlaylist": false,
+        "playlistIndex": null,
+        "playlistTitle": null,
+        "title": "podcast_interview_raw",
+        "uploader": null,
+        "availableQualities": [],
+        "availableSubtitleLangs": [],
+        "download": null
+      },
+      "probe": {
+        "mediaKind": "audio",
+        "container": "wav",
+        "fileSizeBytes": 165000000,
+        "durationSec": 900,
+        "videoCodec": null,
+        "audioCodec": "pcm_s16le",
+        "width": null,
+        "height": null,
+        "fps": null,
+        "audioChannels": 2,
+        "audioSampleRate": 48000,
+        "colorSpace": "N/A",
+        "bitDepth": 24,
+        "isHdr": false,
+        "hdrFormat": null,
+        "subtitleTracks": [],
+        "bitrateKbps": 1536
+      },
+      "basePresetId": "audio-extractor-voice",
+      "presetStatus": "custom-pro",
+      "customizedBranches": [
+        "audio.enhance"
+      ],
+      "container": "mp3",
+      "video": {
+        "codec": "none",
+        "profile": "none",
+        "hwAccel": "cpu-fallback",
+        "rateControl": "cbr",
+        "qualityValue": 0,
+        "bitrateKbps": 0,
+        "encoderPreset": "medium",
+        "maxWidth": null,
+        "maxHeight": null,
+        "pixelFormat": "yuv420p",
+        "fps": null,
+        "faststart": false,
+        "toneMap": {
+          "enabled": false,
+          "algorithm": "libplacebo",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": false,
+        "mode": "percent-reduction",
+        "targetSizeMb": null,
+        "reductionPercent": 50,
+        "twoPass": false,
+        "vfr": false
+      },
+      "edit": {
+        "trimEnabled": false,
+        "startSec": 0,
+        "endSec": null,
+        "cropAspect": "none",
+        "cropBox": null,
+        "rotation": 0,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": false,
+        "kind": "text",
+        "text": "NTK Media",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.75,
+        "scalePct": 18,
+        "marginPx": 24
+      },
+      "audio": {
+        "codec": "libmp3lame",
+        "channels": 2,
+        "sampleRate": 48000,
+        "bitrateKbps": 320,
+        "loudness": {
+          "enabled": true,
+          "twoPass": true,
+          "targetI": -16,
+          "targetTP": -1.5,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": true,
+          "noiseFloorDb": -28,
+          "vocalClarity": true,
+          "vocalIsolation": true,
+          "deEsser": true,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "none",
+        "outputFormat": "srt",
+        "sourceFile": "",
+        "trackIndex": 0,
+        "language": "eng",
+        "externalTracks": []
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "none",
+        "chunkDurationSec": 30,
+        "maxParallelWorkers": 2,
+        "nodes": [
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-loudnorm-p1",
+            "kind": "loudness-pass1",
+            "label": "EBU R128 Analysis",
+            "detail": "Pass 1 integrated loudness & true-peak measurement",
+            "enabled": true,
+            "removable": true
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Transcode Engine",
+            "detail": "Compile streams for .mp3 output",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": null
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for pipeline",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-audio-voice-clean-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Ingested podcast_interview_raw.wav (WAV) · Preset compiled: audio-extractor-voice"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": []
+    },
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-subtitle-ops-ass",
+      "filename": "lecture_captions_en.srt",
+      "sourcePath": "/media/ingest/lecture_captions_en.srt",
+      "outputFilename": "lecture_captions_en_image_batch_convert.ass",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "document",
+      "source": {
+        "kind": "local-file",
+        "url": null,
+        "platformHint": null,
+        "isPlaylist": false,
+        "playlistIndex": null,
+        "playlistTitle": null,
+        "title": "lecture_captions_en",
+        "uploader": null,
+        "availableQualities": [],
+        "availableSubtitleLangs": [
+          "eng"
+        ],
+        "download": null
+      },
+      "probe": {
+        "mediaKind": "subtitle",
+        "container": "srt",
+        "fileSizeBytes": 24500,
+        "durationSec": 0,
+        "videoCodec": null,
+        "audioCodec": null,
+        "width": null,
+        "height": null,
+        "fps": null,
+        "audioChannels": null,
+        "audioSampleRate": null,
+        "colorSpace": "UTF-8",
+        "bitDepth": 8,
+        "isHdr": false,
+        "hdrFormat": null,
+        "subtitleTracks": [
+          {
+            "index": 0,
+            "language": "eng",
+            "codec": "srt",
+            "title": "English"
+          }
+        ],
+        "bitrateKbps": 0
+      },
+      "basePresetId": "image-batch-convert",
+      "presetStatus": "custom-pro",
+      "customizedBranches": [
+        "container",
+        "subtitles"
+      ],
+      "container": "ass",
+      "video": {
+        "codec": "none",
+        "profile": "none",
+        "hwAccel": "cpu-fallback",
+        "rateControl": "crf",
+        "qualityValue": 20,
+        "bitrateKbps": 0,
+        "encoderPreset": "medium",
+        "maxWidth": null,
+        "maxHeight": null,
+        "pixelFormat": "rgb24",
+        "fps": null,
+        "faststart": false,
+        "toneMap": {
+          "enabled": false,
+          "algorithm": "zimg",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": false,
+        "mode": "percent-reduction",
+        "targetSizeMb": null,
+        "reductionPercent": 50,
+        "twoPass": false,
+        "vfr": false
+      },
+      "edit": {
+        "trimEnabled": false,
+        "startSec": 0,
+        "endSec": null,
+        "cropAspect": "none",
+        "cropBox": null,
+        "rotation": 0,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": false,
+        "kind": "text",
+        "text": "NTK Media",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.75,
+        "scalePct": 18,
+        "marginPx": 24
+      },
+      "audio": {
+        "codec": "none",
+        "channels": null,
+        "sampleRate": null,
+        "bitrateKbps": 0,
+        "loudness": {
+          "enabled": false,
+          "twoPass": false,
+          "targetI": -16,
+          "targetTP": -1.5,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": false,
+          "noiseFloorDb": -25,
+          "vocalClarity": false,
+          "vocalIsolation": false,
+          "deEsser": false,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "sidecar-ass",
+        "outputFormat": "ass",
+        "sourceFile": "lecture_captions_en.srt",
+        "trackIndex": 0,
+        "language": "eng",
+        "externalTracks": [
+          {
+            "id": "sub-ext-es",
+            "path": "/media/subs/lecture_captions_es.srt",
+            "language": "spa",
+            "label": "Spanish"
+          }
+        ]
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "none",
+        "chunkDurationSec": 30,
+        "maxParallelWorkers": 4,
+        "nodes": [
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Transcode Engine",
+            "detail": "Compile streams for .ass output",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": null
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for pipeline",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-subtitle-ops-ass-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Ingested lecture_captions_en.srt (SRT) · Preset compiled: image-batch-convert"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": []
+    },
+    {
+      "schemaVersion": "2.0.0",
+      "id": "fixture-dag-dependent-mobile",
+      "filename": "studio_master_4k_hdr_proxy.mp4",
+      "sourcePath": "/media/ingest/studio_master_4k_hdr_proxy.mp4",
+      "outputFilename": "studio_master_4k_hdr_proxy_fast_social_mobile.mp4",
+      "destinationDir": "~/NTK_Exports",
+      "thumbnailTone": "forest",
+      "source": {
+        "kind": "local-file",
+        "url": null,
+        "platformHint": null,
+        "isPlaylist": false,
+        "playlistIndex": null,
+        "playlistTitle": null,
+        "title": "studio_master_4k_hdr_proxy",
+        "uploader": null,
+        "availableQualities": [],
+        "availableSubtitleLangs": [],
+        "download": null
+      },
+      "probe": {
+        "mediaKind": "video",
+        "container": "mp4",
+        "fileSizeBytes": 310000000,
+        "durationSec": 180,
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "audioChannels": 2,
+        "audioSampleRate": 48000,
+        "colorSpace": "BT.709",
+        "bitDepth": 8,
+        "isHdr": false,
+        "hdrFormat": null,
+        "subtitleTracks": [],
+        "bitrateKbps": 13800
+      },
+      "basePresetId": "fast-social-mobile",
+      "presetStatus": "custom-pro",
+      "customizedBranches": [
+        "dag"
+      ],
+      "container": "mp4",
+      "video": {
+        "codec": "libx264",
+        "profile": "main",
+        "hwAccel": "auto",
+        "rateControl": "vbr",
+        "qualityValue": 24,
+        "bitrateKbps": 1800,
+        "encoderPreset": "medium",
+        "maxWidth": 1280,
+        "maxHeight": 720,
+        "pixelFormat": "yuv420p",
+        "fps": null,
+        "faststart": true,
+        "toneMap": {
+          "enabled": false,
+          "algorithm": "zimg",
+          "targetColorSpace": "bt709"
+        },
+        "customFilterChain": ""
+      },
+      "compressor": {
+        "enabled": false,
+        "mode": "percent-reduction",
+        "targetSizeMb": null,
+        "reductionPercent": 50,
+        "twoPass": false,
+        "vfr": false
+      },
+      "edit": {
+        "trimEnabled": false,
+        "startSec": 0,
+        "endSec": null,
+        "cropAspect": "none",
+        "cropBox": null,
+        "rotation": 0,
+        "flipHorizontal": false,
+        "flipVertical": false,
+        "playbackSpeed": 1,
+        "metadata": {
+          "title": "",
+          "artist": "",
+          "album": "",
+          "stripAll": false
+        },
+        "losslessCutJoin": {
+          "enabled": false,
+          "segments": [],
+          "mergeInputPaths": []
+        },
+        "gifFps": 15,
+        "gifWidth": 480,
+        "gifLoop": true
+      },
+      "watermark": {
+        "enabled": false,
+        "kind": "text",
+        "text": "NTK Media",
+        "imagePath": "",
+        "position": "bottom-right",
+        "opacity": 0.75,
+        "scalePct": 18,
+        "marginPx": 24
+      },
+      "audio": {
+        "codec": "aac",
+        "channels": 2,
+        "sampleRate": 44100,
+        "bitrateKbps": 128,
+        "loudness": {
+          "enabled": false,
+          "twoPass": false,
+          "targetI": -16,
+          "targetTP": -1.5,
+          "lra": 11
+        },
+        "enhance": {
+          "noiseReduction": false,
+          "noiseFloorDb": -25,
+          "vocalClarity": false,
+          "vocalIsolation": false,
+          "deEsser": false,
+          "coverImagePath": ""
+        }
+      },
+      "subtitles": {
+        "mode": "none",
+        "outputFormat": "srt",
+        "sourceFile": "",
+        "trackIndex": 0,
+        "language": "eng",
+        "externalTracks": []
+      },
+      "imageDoc": {
+        "quality": 88,
+        "stripMetadata": true,
+        "resizeWidth": null,
+        "resizeHeight": null,
+        "maintainAspect": true,
+        "pdfPageSize": "a4",
+        "markdownTheme": "technical"
+      },
+      "smartTools": {
+        "watermarkCleanup": false,
+        "backgroundRemoval": false,
+        "restorationColorize": false,
+        "sceneDetection": false,
+        "aiUpscale": "none",
+        "autoTranscribe": {
+          "enabled": false,
+          "language": "en",
+          "outputFormat": "srt"
+        },
+        "ttsVoice": {
+          "enabled": false,
+          "voice": "neutral-studio",
+          "language": "en"
+        },
+        "captureProfile": {
+          "enabled": false,
+          "source": "none",
+          "fps": 30,
+          "includeSystemAudio": true,
+          "includeMic": false
+        }
+      },
+      "dag": {
+        "chunkStrategy": "scene-detect",
+        "chunkDurationSec": 20,
+        "maxParallelWorkers": 4,
+        "nodes": [
+          {
+            "id": "stage-ingest",
+            "kind": "ingest",
+            "label": "Ingest & Probe",
+            "detail": "Parse streams, color primaries, SAR/DAR & subtitle tracks",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-validate",
+            "kind": "validate",
+            "label": "Pre-Flight Validate",
+            "detail": "Verify container/codec matrix, trim bounds & HDR/SDR compatibility",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-custom-deband",
+            "kind": "filter",
+            "label": "Custom Deband Filter",
+            "detail": "Smooth 8-bit sky gradients before mobile VBR encode",
+            "filterOp": "gradfun=strength=1.2:radius=8",
+            "enabled": true,
+            "removable": true
+          },
+          {
+            "id": "stage-encode",
+            "kind": "encode",
+            "label": "Chunked Parallel Encode",
+            "detail": "Split by scene-detect across worker pool",
+            "enabled": true,
+            "removable": false
+          },
+          {
+            "id": "stage-mux",
+            "kind": "mux",
+            "label": "Mux & Package",
+            "detail": "Interleave streams, relocate moov atom, embed metadata & checksums",
+            "enabled": true,
+            "removable": false
+          }
+        ],
+        "dependsOnJobId": "fixture-local-video-4k-hdr"
+      },
+      "status": "Pending",
+      "telemetry": {
+        "progressPct": 0,
+        "activeStageId": null,
+        "activeStageLabel": "Queued for pipeline",
+        "ewmaSpeedX": 0,
+        "ewmaFps": 0,
+        "etaSeconds": null,
+        "processedBytes": 0,
+        "downloadSpeedMbps": null,
+        "startedAt": null,
+        "completedAt": null,
+        "errorMessage": null,
+        "logs": [
+          {
+            "id": "log-fixture-dag-dependent-mobile-0",
+            "timestamp": "00:00:00",
+            "level": "info",
+            "message": "Ingested studio_master_4k_hdr_proxy.mp4 (MP4) · Preset compiled: fast-social-mobile"
+          }
+        ]
+      },
+      "hasBrowserFile": false,
+      "stagedMedia": []
+    }
+  ]
+}

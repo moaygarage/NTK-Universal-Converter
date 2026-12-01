@@ -9,7 +9,7 @@ import type {
 import { PRESET_DEFINITIONS } from '../core/presets';
 import { estimateOutputBytes, formatBytes, formatDuration } from '../core/compiler';
 import { validateJobAst } from '../core/validator';
-import { browserPhase1Adapter } from '../core/adapter';
+import type { ConversionEngineAdapter } from '../core/adapter';
 import { PresetBadgeIcon } from './MediaThumb';
 import { UrlIngestBar } from './UrlIngestBar';
 import {
@@ -60,6 +60,7 @@ interface NoviceWorkspaceProps {
   autoCleanupTempFiles: boolean;
   onToggleAutoCleanupTempFiles: (enabled: boolean) => void;
   filePreviewUrls: Record<string, string>;
+  adapter: ConversionEngineAdapter;
 }
 
 const IMAGE_DOC_FORMATS: ContainerFormat[] = [
@@ -126,6 +127,7 @@ export function NoviceWorkspace({
   autoCleanupTempFiles,
   onToggleAutoCleanupTempFiles,
   filePreviewUrls,
+  adapter,
 }: NoviceWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
@@ -463,17 +465,17 @@ export function NoviceWorkspace({
 
             <div className="flex flex-wrap items-center gap-3 text-xs text-[#95a2b8]">
               <span
-                title={browserPhase1Adapter.getCapability(selectedJob).detail}
+                title={adapter.getCapability(selectedJob).detail}
                 className={`font-mono ${
-                  browserPhase1Adapter.getCapability(selectedJob).mode === 'browser-native'
+                  adapter.getCapability(selectedJob).mode === 'browser-native' ||
+                  adapter.getCapability(selectedJob).mode === 'native-ipc-pipeline'
                     ? 'text-[#4ade80]'
-                    : browserPhase1Adapter.getCapability(selectedJob).mode ===
-                      'url-download-pipeline'
+                    : adapter.getCapability(selectedJob).mode === 'url-download-pipeline'
                     ? 'text-[#22d3ee]'
                     : 'text-[#93c5fd]'
                 }`}
               >
-                {browserPhase1Adapter.getCapability(selectedJob).badgeLabel}
+                {adapter.getCapability(selectedJob).badgeLabel}
               </span>
               {selectedJob.probe.isHdr && (
                 <span className="text-[#fbbf24] font-medium">
@@ -804,7 +806,7 @@ export function NoviceWorkspace({
                   Live Job Execution Log — {selectedJob.filename}
                 </span>
                 <span className="font-mono">
-                  {browserPhase1Adapter.getCapability(selectedJob).detail}
+                  {adapter.getCapability(selectedJob).detail}
                 </span>
               </div>
               <div className="max-h-36 overflow-y-auto space-y-1 font-mono text-[11px]">
@@ -1040,7 +1042,8 @@ export function NoviceWorkspace({
                                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-[#1f6b46] hover:bg-[#195738] text-[#ecfdf5] transition-colors cursor-pointer"
                               >
                                 <Download className="w-3.5 h-3.5" />
-                                {browserPhase1Adapter.getCapability(job).mode === 'browser-native'
+                                {adapter.getCapability(job).mode === 'browser-native' ||
+                                adapter.getCapability(job).mode === 'native-ipc-pipeline'
                                   ? 'Download'
                                   : 'Export .sh'}
                               </button>

@@ -26,7 +26,7 @@ import {
 } from '../core/compiler';
 import { PRESET_DEFINITIONS } from '../core/presets';
 import { validateJobAst } from '../core/validator';
-import { browserPhase1Adapter } from '../core/adapter';
+import type { ConversionEngineAdapter } from '../core/adapter';
 import type { BatchSelectionFilter, BatchStorageSummary } from '../core/cleanup';
 import { selectJobIdsByStatus } from '../core/cleanup';
 import { MediaThumb } from './MediaThumb';
@@ -94,6 +94,7 @@ interface ProWorkspaceProps {
   onAddWatchRule: (rule: Omit<WatchFolderRule, 'id'>) => void;
   onToggleWatchRule: (ruleId: string) => void;
   onDeleteWatchRule: (ruleId: string) => void;
+  adapter: ConversionEngineAdapter;
 }
 
 function SectionCard({
@@ -179,6 +180,7 @@ export function ProWorkspace({
   onAddWatchRule,
   onToggleWatchRule,
   onDeleteWatchRule,
+  adapter,
 }: ProWorkspaceProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [inspectorTab, setInspectorTab] = useState<'cli-ast' | 'rust'>('cli-ast');
@@ -309,7 +311,7 @@ export function ProWorkspace({
                   ·
                 </span>
                 <span className="text-[#8d9ab0]">
-                  {browserPhase1Adapter.getCapability(selectedJob).badgeLabel}
+                  {adapter.getCapability(selectedJob).badgeLabel}
                 </span>
               </p>
             )}

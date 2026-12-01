@@ -10,6 +10,7 @@ interface HeaderBarProps {
   onOpenExport: () => void;
   onOpenSettings: () => void;
   activeJobCount: number;
+  runtimeLabel?: string;
 }
 
 export function HeaderBar({
@@ -20,11 +21,12 @@ export function HeaderBar({
   onOpenExport,
   onOpenSettings,
   activeJobCount,
+  runtimeLabel = 'Phase 1 · Web',
 }: HeaderBarProps) {
   return (
     <header className="sticky top-0 z-30 bg-[#1a1f2a]/95 backdrop-blur-md border-b border-[#2c3445]">
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-4">
-        {/* Left: Brand Lockup & Phase 1 Web Mode Badge */}
+        {/* Left: Brand Lockup & Runtime Badge */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink-0">
           <NtkLogo className="w-6 h-6 sm:w-7 sm:h-7 shrink-0" />
           <div className="flex items-center gap-2.5 min-w-0">
@@ -32,7 +34,7 @@ export function HeaderBar({
               NTK<span className="hidden sm:inline"> Universal Converter</span>
             </h1>
             <span className="hidden md:inline-flex items-center px-2 py-0.5 text-[11px] font-medium text-[#93c5fd] bg-[#1e3252]/70 border border-[#3b82f6]/35 rounded-md whitespace-nowrap">
-              Phase 1 · Web
+              {runtimeLabel}
             </span>
           </div>
         </div>

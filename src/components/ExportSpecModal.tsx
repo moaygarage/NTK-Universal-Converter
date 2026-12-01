@@ -6,8 +6,9 @@ import type {
   WorkbenchSettings,
 } from '../core/types';
 import { generateRustSpec } from '../core/compiler';
+import { buildGoldenFixturesV2 } from '../core/fixtures';
 import { triggerBlobDownload } from '../core/probe';
-import { Check, Code2, Copy, Download, FileJson, X } from 'lucide-react';
+import { Check, Code2, Copy, Download, FileCheck2, FileJson, X } from 'lucide-react';
 
 interface ExportSpecModalProps {
   open: boolean;
@@ -28,7 +29,7 @@ export function ExportSpecModal({
   watchFolderRules,
   onClose,
 }: ExportSpecModalProps) {
-  const [activeTab, setActiveTab] = useState<'json' | 'rust'>('json');
+  const [activeTab, setActiveTab] = useState<'json' | 'rust' | 'fixtures'>('json');
   const [scope, setScope] = useState<'selected' | 'batch'>('batch');
   const [copied, setCopied] = useState(false);
 
@@ -57,9 +58,19 @@ export function ExportSpecModal({
     [jobs, settings.phase2TargetOs]
   );
 
+  const goldenFixturesJson = useMemo(
+    () => JSON.stringify(buildGoldenFixturesV2(), null, 2),
+    []
+  );
+
   if (!open) return null;
 
-  const activeContent = activeTab === 'json' ? jsonPayload : rustSpec;
+  const activeContent =
+    activeTab === 'json'
+      ? jsonPayload
+      : activeTab === 'rust'
+      ? rustSpec
+      : goldenFixturesJson;
 
   const handleCopy = async () => {
     try {
@@ -80,6 +91,11 @@ export function ExportSpecModal({
     triggerBlobDownload(blob, filename);
   };
 
+  const handleDownloadFixtures = () => {
+    const blob = new Blob([goldenFixturesJson], { type: 'application/json;charset=utf-8' });
+    triggerBlobDownload(blob, 'golden_fixtures_v2.json');
+  };
+
   const handleDownloadRust = () => {
     const blob = new Blob([rustSpec], { type: 'text/plain;charset=utf-8' });
     triggerBlobDownload(blob, 'ntk_core_spec.rs');
@@ -97,10 +113,10 @@ export function ExportSpecModal({
         <div className="flex items-center justify-between gap-4 px-6 py-4 border-b border-[#2d3648]">
           <div>
             <h2 id="export-spec-title" className="text-base font-semibold text-white">
-              Export AST &amp; Phase 2 Rust Specification
+              Export AST, Golden Fixtures &amp; Rust Specification
             </h2>
             <p className="text-xs text-[#8e9bb0] mt-0.5">
-              Canonical ConversionJobState (schemaVersion 2.0.0) ready for Google Antigravity &amp; ntk-core
+              Canonical ConversionJobState (schemaVersion 2.0.0) ready for Antigravity Rust/Tauri v2 &amp; Kotlin/UniFFI
             </p>
           </div>
           <button
@@ -118,7 +134,7 @@ export function ExportSpecModal({
           <div
             role="tablist"
             aria-label="Export Specification Format"
-            className="flex items-center gap-1.5 p-1 rounded-lg bg-[#11151d] border border-[#2c3446]"
+            className="flex flex-wrap items-center gap-1.5 p-1 rounded-lg bg-[#11151d] border border-[#2c3446]"
           >
             <button
               type="button"
@@ -132,7 +148,7 @@ export function ExportSpecModal({
               }`}
             >
               <FileJson className="w-3.5 h-3.5" />
-              JSON AST Manifest (v2.0.0)
+              JSON AST (v2.0.0)
             </button>
             <button
               type="button"
@@ -146,7 +162,21 @@ export function ExportSpecModal({
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
-              Rust serde + ntk-core
+              ntk_core_spec.rs
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'fixtures'}
+              onClick={() => setActiveTab('fixtures')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                activeTab === 'fixtures'
+                  ? 'bg-[#3b82f6] text-white'
+                  : 'bg-transparent text-[#9aa7bc] hover:text-white'
+              }`}
+            >
+              <FileCheck2 className="w-3.5 h-3.5" />
+              Golden Fixtures (7)
             </button>
           </div>
 
@@ -197,22 +227,30 @@ export function ExportSpecModal({
           <span className="text-xs text-[#8d9ab0] font-mono">
             Target: {settings.phase2TargetOs} · Schema v2.0.0
           </span>
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleDownloadJson}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#252c3b] hover:bg-[#30394d] border border-[#3d485f] text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#252c3b] hover:bg-[#30394d] border border-[#3d485f] text-white transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Download AST JSON
+              AST JSON
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadFixtures}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#252c3b] hover:bg-[#30394d] border border-[#3d485f] text-white transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Golden Fixtures
             </button>
             <button
               type="button"
               onClick={handleDownloadRust}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-[#3b82f6] hover:bg-[#2563eb] text-white transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold bg-[#3b82f6] hover:bg-[#2563eb] text-white transition-colors cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Download ntk_core_spec.rs
+              ntk_core_spec.rs
             </button>
           </div>
         </div>

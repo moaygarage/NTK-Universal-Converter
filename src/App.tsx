@@ -21,32 +21,28 @@ import {
   createJobFromUrl,
   exportCustomPresetsJson,
   importCustomPresetsJson,
-  parseMediaUrls,
   recommendPresetForMedia,
   updateJobWithProEdit,
 } from './core/presets';
 import { applyValidationFix, wouldCreateDependencyCycle } from './core/validator';
-import { appendJobLog, browserPhase1Adapter } from './core/adapter';
+import { appendJobLog, getRuntimeAdapter } from './core/adapter';
 import { loadPersistedWorkbench, savePersistedWorkbench } from './core/storage';
 import { formatBytes } from './core/compiler';
 import {
   applyAutoClearPolicy,
-  BROWSER_DELETE_SCOPE_NOTICE,
   cancelJobsById,
   clearJobsByStatus,
   DEFAULT_CLEANUP_POLICY,
-  deleteBrowserOpfsEntry,
   deleteJobsWithMode,
   duplicateJob,
   getBatchStorageSummary,
   getJobStagedSummary,
   isJobActive,
   normalizeCleanupPolicy,
-  purgeTempAndCache,
   retryJobsById,
   type CleanupExecutionHooks,
 } from './core/cleanup';
-import { exportConvertedJob, probeUploadedFile, triggerBlobDownload } from './core/probe';
+import { triggerBlobDownload } from './core/probe';
 import { HeaderBar } from './components/HeaderBar';
 import { NoviceWorkspace } from './components/NoviceWorkspace';
 import { ProWorkspace } from './components/ProWorkspace';
@@ -125,6 +121,7 @@ function getInitialWorkbenchState(): {
 }
 
 export default function App() {
+  const adapter = useMemo(() => getRuntimeAdapter(), []);
   const initial = useMemo(() => getInitialWorkbenchState(), []);
   const [mode, setMode] = useState<AppMode>('novice');
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('converter');
@@ -188,9 +185,6 @@ export default function App() {
           } catch {
             // ignore
           }
-        }
-        if (ref.backend === 'opfs' && ref.storageKey) {
-          void deleteBrowserOpfsEntry(ref.storageKey);
         }
         if (ref.backend === 'memory-file') {
           delete rawFilesRef.current[job.id];
@@ -288,7 +282,7 @@ export default function App() {
 
         return prevJobs.map((job) => {
           if (job.status === 'Analyzing' || job.status === 'Processing') {
-            return browserPhase1Adapter.tickJob(job, completedIds);
+            return adapter.tickJob(job, completedIds);
           }
 
           if (job.status === 'Pending' && runningNow < settings.maxConcurrentJobs) {
@@ -326,7 +320,7 @@ export default function App() {
     }, 350);
 
     return () => window.clearInterval(timer);
-  }, [activeExecutionCount, settings.maxConcurrentJobs]);
+  }, [activeExecutionCount, adapter, settings.maxConcurrentJobs]);
 
   // Ingest real browser files
   const handleAddFiles = useCallback(
@@ -339,7 +333,7 @@ export default function App() {
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        const probe = await probeUploadedFile(file);
+        const probe = await adapter.probeLocalFile(file);
         const presetId =
           probe.mediaKind === 'video'
             ? defaultPresetId === 'url-media-downloader'
@@ -387,13 +381,13 @@ export default function App() {
         `Ingested ${created.length} local ${created.length === 1 ? 'file' : 'files'} with pre-flight inspection`
       );
     },
-    [defaultPresetId, settings.defaultHwAccel, settings.destinationDir, showNotice]
+    [adapter, defaultPresetId, settings.defaultHwAccel, settings.destinationDir, showNotice]
   );
 
-  // Ingest single, batch, or playlist media URLs into the unified queue
+  // Ingest single, batch, or playlist media URLs into the unified queue via adapter
   const handleAddUrls = useCallback(
-    (rawUrls: string, options: Partial<DownloadSpec>) => {
-      const { entries, invalidLines } = parseMediaUrls(rawUrls);
+    async (rawUrls: string, options: Partial<DownloadSpec>) => {
+      const { entries, invalidLines } = await adapter.inspectUrl(rawUrls);
       if (entries.length === 0) {
         showNotice('Enter at least one valid http:// or https:// media URL');
         return;
@@ -421,7 +415,7 @@ export default function App() {
         }`
       );
     },
-    [defaultPresetId, settings.defaultHwAccel, settings.destinationDir, showNotice]
+    [adapter, defaultPresetId, settings.defaultHwAccel, settings.destinationDir, showNotice]
   );
 
   // Novice preset selection (non-destructive check if Custom Pro overrides exist)
@@ -572,6 +566,7 @@ export default function App() {
           }
           started++;
           running++;
+          void adapter.enqueueJob(j);
           return {
             ...j,
             status: 'Analyzing',
@@ -595,7 +590,7 @@ export default function App() {
       });
     });
     if (started > 0) showNotice(`Started batch execution (${started} active)`);
-  }, [settings.maxConcurrentJobs, showNotice]);
+  }, [adapter, settings.maxConcurrentJobs, showNotice]);
 
   const handlePauseAll = useCallback(() => {
     setJobs((prev) =>
@@ -639,11 +634,11 @@ export default function App() {
         return changed ? next : prev;
       });
 
-      let removedCount = 0;
+      let removedJobs: ConversionJobState[] = [];
       let freedBytes = 0;
       setJobs((prev) => {
         const res = deleteJobsWithMode(prev, jobIds, deleteMode, hooks);
-        removedCount = res.removedJobs.length;
+        removedJobs = res.removedJobs;
         freedBytes = res.freedBytes;
         if (selectedJobId && !res.remainingJobs.some((j) => j.id === selectedJobId)) {
           setSelectedJobId(res.remainingJobs[0]?.id ?? null);
@@ -651,6 +646,12 @@ export default function App() {
         return res.remainingJobs;
       });
 
+      // Route actual staged/native file cleanup through the active ConversionEngineAdapter
+      for (const removed of removedJobs) {
+        void adapter.deleteJob(removed, deleteMode, hooks);
+      }
+
+      const removedCount = removedJobs.length;
       if (removedCount > 0) {
         if (deleteMode === 'history-and-file') {
           showNotice(
@@ -663,7 +664,7 @@ export default function App() {
         }
       }
     },
-    [buildCleanupHooks, selectedJobId, showNotice]
+    [adapter, buildCleanupHooks, selectedJobId, showNotice]
   );
 
   const handleClearCompleted = useCallback(() => {
@@ -671,60 +672,64 @@ export default function App() {
       ? 'history-only'
       : 'history-and-file';
     const hooks = buildCleanupHooks();
-    let removed = 0;
+    let removedJobs: ConversionJobState[] = [];
     setJobs((prev) => {
       const res = clearJobsByStatus(prev, ['Completed'], modeForClear, hooks);
-      removed = res.removedJobs.length;
+      removedJobs = res.removedJobs;
       if (selectedJobId && !res.remainingJobs.some((j) => j.id === selectedJobId)) {
         setSelectedJobId(res.remainingJobs[0]?.id ?? null);
       }
       return res.remainingJobs;
     });
-    if (removed > 0) {
+    for (const removed of removedJobs) {
+      void adapter.deleteJob(removed, modeForClear, hooks);
+    }
+    if (removedJobs.length > 0) {
       showNotice(
-        `Cleared ${removed} completed ${removed === 1 ? 'job' : 'jobs'} (${
+        `Cleared ${removedJobs.length} completed ${removedJobs.length === 1 ? 'job' : 'jobs'} (${
           modeForClear === 'history-only' ? 'outputs retained' : 'including staged files'
         })`
       );
     }
-  }, [buildCleanupHooks, selectedJobId, settings.cleanupPolicy.retainOutputs, showNotice]);
+  }, [adapter, buildCleanupHooks, selectedJobId, settings.cleanupPolicy.retainOutputs, showNotice]);
 
   const handleClearFailed = useCallback(() => {
     const hooks = buildCleanupHooks();
-    let removed = 0;
+    let removedJobs: ConversionJobState[] = [];
     setJobs((prev) => {
       const res = clearJobsByStatus(prev, ['Failed', 'Cancelled'], 'history-only', hooks);
-      removed = res.removedJobs.length;
+      removedJobs = res.removedJobs;
       if (selectedJobId && !res.remainingJobs.some((j) => j.id === selectedJobId)) {
         setSelectedJobId(res.remainingJobs[0]?.id ?? null);
       }
       return res.remainingJobs;
     });
-    if (removed > 0) {
-      showNotice(`Cleared ${removed} failed/cancelled ${removed === 1 ? 'job' : 'jobs'}`);
+    for (const removed of removedJobs) {
+      void adapter.deleteJob(removed, 'history-only', hooks);
     }
-  }, [buildCleanupHooks, selectedJobId, showNotice]);
-
-  const handlePurgeTempCache = useCallback(() => {
-    const hooks = buildCleanupHooks();
-    let purgedCount = 0;
-    let freed = 0;
-    setJobs((prev) => {
-      const res = purgeTempAndCache(prev, settings.cleanupPolicy, Date.now(), hooks, {
-        forceAllNonActiveTemp: true,
-      });
-      purgedCount = res.purgedRefs.length;
-      freed = res.freedBytes;
-      return res.jobs;
-    });
-    if (purgedCount > 0) {
+    if (removedJobs.length > 0) {
       showNotice(
-        `Purged ${purgedCount} temporary cached ${purgedCount === 1 ? 'file' : 'files'} (${formatBytes(freed)} freed)`
+        `Cleared ${removedJobs.length} failed/cancelled ${removedJobs.length === 1 ? 'job' : 'jobs'}`
+      );
+    }
+  }, [adapter, buildCleanupHooks, selectedJobId, showNotice]);
+
+  const handlePurgeTempCache = useCallback(async () => {
+    const hooks = buildCleanupHooks();
+    const res = await adapter.purgeTempStorage(jobs, settings.cleanupPolicy, hooks, {
+      forceAllNonActiveTemp: true,
+    });
+    setJobs(res.jobs);
+    if (res.purgedRefs.length > 0) {
+      showNotice(
+        `Purged ${res.purgedRefs.length} temporary cached ${
+          res.purgedRefs.length === 1 ? 'file' : 'files'
+        } (${formatBytes(res.freedBytes)} freed)`
       );
     } else {
       showNotice('No idle temporary or cached files to purge');
     }
-  }, [buildCleanupHooks, settings.cleanupPolicy, showNotice]);
+  }, [adapter, buildCleanupHooks, jobs, settings.cleanupPolicy, showNotice]);
 
   const handleClearQueue = useCallback(() => {
     if (jobs.length === 0) return;
@@ -748,81 +753,86 @@ export default function App() {
     );
   }, [executeDeleteJobs, jobs]);
 
-  const handleToggleJobRun = useCallback((jobId: string) => {
-    setJobs((prev) =>
-      prev.map((j) => {
-        if (j.id !== jobId) return j;
-        if (j.status === 'Processing' || j.status === 'Analyzing') {
+  const handleToggleJobRun = useCallback(
+    (jobId: string) => {
+      setJobs((prev) =>
+        prev.map((j) => {
+          if (j.id !== jobId) return j;
+          if (j.status === 'Processing' || j.status === 'Analyzing') {
+            return {
+              ...j,
+              status: 'Paused',
+              telemetry: {
+                ...j.telemetry,
+                activeStageLabel: 'Paused',
+                logs: appendJobLog(j.telemetry.logs, 'warn', 'Paused by user.'),
+              },
+            };
+          }
+          if (j.status === 'Paused') {
+            void adapter.enqueueJob(j);
+            return {
+              ...j,
+              status: 'Processing',
+              telemetry: {
+                ...j.telemetry,
+                activeStageLabel: 'Resuming',
+                logs: appendJobLog(j.telemetry.logs, 'info', 'Resumed by user.'),
+              },
+            };
+          }
+          void adapter.enqueueJob(j);
           return {
             ...j,
-            status: 'Paused',
+            status: 'Analyzing',
             telemetry: {
               ...j.telemetry,
-              activeStageLabel: 'Paused',
-              logs: appendJobLog(j.telemetry.logs, 'warn', 'Paused by user.'),
+              progressPct: 0,
+              errorMessage: null,
+              startedAt: Date.now(),
+              activeStageId: j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
+              activeStageLabel:
+                j.source.kind === 'url-stream' ? 'Download Stream' : 'Ingest & Probe',
+              logs: appendJobLog(j.telemetry.logs, 'info', 'Started job execution.'),
             },
           };
-        }
-        if (j.status === 'Paused') {
-          return {
-            ...j,
-            status: 'Processing',
-            telemetry: {
-              ...j.telemetry,
-              activeStageLabel: 'Resuming',
-              logs: appendJobLog(j.telemetry.logs, 'info', 'Resumed by user.'),
-            },
-          };
-        }
-        return {
-          ...j,
-          status: 'Analyzing',
-          telemetry: {
-            ...j.telemetry,
-            progressPct: 0,
-            errorMessage: null,
-            startedAt: Date.now(),
-            activeStageId: j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
-            activeStageLabel:
-              j.source.kind === 'url-stream' ? 'Download Stream' : 'Ingest & Probe',
-            logs: appendJobLog(j.telemetry.logs, 'info', 'Started job execution.'),
-          },
-        };
-      })
-    );
-  }, []);
+        })
+      );
+    },
+    [adapter]
+  );
 
   const handleRetryJob = useCallback(
     (jobId: string) => {
       setJobs((prev) =>
-        prev.map((j) =>
-          j.id === jobId
-            ? {
-                ...j,
-                status: 'Analyzing',
-                telemetry: {
-                  ...j.telemetry,
-                  progressPct: 0,
-                  ewmaSpeedX: 0,
-                  ewmaFps: 0,
-                  etaSeconds: null,
-                  processedBytes: 0,
-                  downloadSpeedMbps: null,
-                  errorMessage: null,
-                  startedAt: Date.now(),
-                  completedAt: null,
-                  activeStageId:
-                    j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
-                  activeStageLabel: 'Retrying pre-flight probe',
-                  logs: appendJobLog(j.telemetry.logs, 'info', 'Retrying failed/cancelled job.'),
-                },
-              }
-            : j
-        )
+        prev.map((j) => {
+          if (j.id !== jobId) return j;
+          void adapter.enqueueJob(j);
+          return {
+            ...j,
+            status: 'Analyzing',
+            telemetry: {
+              ...j.telemetry,
+              progressPct: 0,
+              ewmaSpeedX: 0,
+              ewmaFps: 0,
+              etaSeconds: null,
+              processedBytes: 0,
+              downloadSpeedMbps: null,
+              errorMessage: null,
+              startedAt: Date.now(),
+              completedAt: null,
+              activeStageId:
+                j.source.kind === 'url-stream' ? 'stage-download' : 'stage-ingest',
+              activeStageLabel: 'Retrying pre-flight probe',
+              logs: appendJobLog(j.telemetry.logs, 'info', 'Retrying failed/cancelled job.'),
+            },
+          };
+        })
       );
       showNotice('Retrying job execution');
     },
-    [showNotice]
+    [adapter, showNotice]
   );
 
   const handleMoveJobToTop = useCallback((jobId: string) => {
@@ -856,10 +866,11 @@ export default function App() {
 
   const handleCancelJob = useCallback(
     (jobId: string) => {
+      void adapter.cancelJob(jobId);
       setJobs((prev) => cancelJobsById(prev, [jobId]));
       showNotice('Cancelled active job');
     },
-    [showNotice]
+    [adapter, showNotice]
   );
 
   const handleDuplicateJob = useCallback(
@@ -890,6 +901,7 @@ export default function App() {
 
       // In-flight job: first cancel cleanly unless explicitly deleting
       if (isJobActive(target) && !preferredMode) {
+        void adapter.cancelJob(jobId);
         setJobs((prev) => cancelJobsById(prev, [jobId]));
         showNotice(`Cancelled active job "${target.filename}"`);
         return;
@@ -948,12 +960,16 @@ export default function App() {
     async (jobId: string) => {
       const target = jobs.find((j) => j.id === jobId);
       if (!target) return;
-      const res = await exportConvertedJob(target, rawFilesRef.current[jobId]);
+      const res = await adapter.exportJobOutput(target, rawFilesRef.current[jobId]);
       const modeText =
-        res.mode === 'cli-script' ? 'executable .ntk.sh pipeline script' : 'browser-native converted output';
+        res.mode === 'cli-script'
+          ? 'executable .ntk.sh pipeline script'
+          : res.mode === 'native-binary'
+          ? 'native runtime output'
+          : 'browser-native converted output';
       showNotice(`Exported ${res.filename} (${modeText})`);
     },
-    [jobs, showNotice]
+    [adapter, jobs, showNotice]
   );
 
   // Bulk queue selection & automation handlers
@@ -1118,23 +1134,37 @@ export default function App() {
         id: `watch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       };
       setWatchFolderRules((prev) => [created, ...prev]);
+      void adapter.registerWatchFolder(created);
       showNotice(`Added watch-folder rule "${created.name}"`);
     },
-    [showNotice]
+    [adapter, showNotice]
   );
 
-  const handleToggleWatchRule = useCallback((ruleId: string) => {
-    setWatchFolderRules((prev) =>
-      prev.map((r) => (r.id === ruleId ? { ...r, enabled: !r.enabled } : r))
-    );
-  }, []);
+  const handleToggleWatchRule = useCallback(
+    (ruleId: string) => {
+      setWatchFolderRules((prev) =>
+        prev.map((r) => {
+          if (r.id !== ruleId) return r;
+          const next = { ...r, enabled: !r.enabled };
+          if (next.enabled) {
+            void adapter.registerWatchFolder(next);
+          } else {
+            void adapter.unregisterWatchFolder(next.id);
+          }
+          return next;
+        })
+      );
+    },
+    [adapter]
+  );
 
   const handleDeleteWatchRule = useCallback(
     (ruleId: string) => {
       setWatchFolderRules((prev) => prev.filter((r) => r.id !== ruleId));
+      void adapter.unregisterWatchFolder(ruleId);
       showNotice('Removed watch-folder rule');
     },
-    [showNotice]
+    [adapter, showNotice]
   );
 
   const pendingResetJob = useMemo(
@@ -1155,6 +1185,7 @@ export default function App() {
         onOpenExport={() => setExportOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         activeJobCount={jobs.length}
+        runtimeLabel={adapter.capabilities.label}
       />
 
       <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6">
@@ -1206,6 +1237,7 @@ export default function App() {
               );
             }}
             filePreviewUrls={filePreviewUrls}
+            adapter={adapter}
           />
         ) : (
           <ProWorkspace
@@ -1247,6 +1279,7 @@ export default function App() {
             onAddWatchRule={handleAddWatchRule}
             onToggleWatchRule={handleToggleWatchRule}
             onDeleteWatchRule={handleDeleteWatchRule}
+            adapter={adapter}
           />
         )}
       </main>
@@ -1304,8 +1337,11 @@ export default function App() {
         open={settingsOpen}
         settings={settings}
         storageSummary={storageSummary}
+        deleteScopeNotice={adapter.capabilities.deleteScopeNotice}
         onChange={setSettings}
-        onPurgeTempCache={handlePurgeTempCache}
+        onPurgeTempCache={() => {
+          void handlePurgeTempCache();
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -1327,7 +1363,9 @@ export default function App() {
         variant="danger"
         title={pendingDelete?.title ?? 'Delete Item?'}
         description={pendingDelete?.description ?? ''}
-        scopeNotice={pendingDelete?.showScopeNotice ? BROWSER_DELETE_SCOPE_NOTICE : undefined}
+        scopeNotice={
+          pendingDelete?.showScopeNotice ? adapter.capabilities.deleteScopeNotice : undefined
+        }
         confirmLabel={pendingDelete?.confirmLabel ?? 'Delete'}
         secondaryLabel={pendingDelete?.secondaryLabel}
         onSecondary={
